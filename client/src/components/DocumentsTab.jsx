@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { api } from '../api.js';
-import { useOpenSource } from './SourceViewer.jsx';
+import { Cite, useOpenSource } from './SourceViewer.jsx';
 
 const size = (b) => (b > 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
 const STATUS = { processing: 'Processing…', ready: 'Ready', failed: 'Failed' };
@@ -132,8 +132,7 @@ function Extraction({ x, doc }) {
           <ul className="plain">
             {x.statements.slice(0, 12).map((s, i) => (
               <li key={i}>
-                <strong>{s.speaker}:</strong> {s.claim}{' '}
-                <button className="cite" onClick={() => go(s.page, s.quote)}>p.{s.page}</button>
+                <strong>{s.speaker}:</strong> {s.claim} <Cite c={{ ...s, documentId: doc._id, filename: doc.filename }} label={`p.${s.page}`} />
               </li>
             ))}
           </ul>

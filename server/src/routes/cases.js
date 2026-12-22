@@ -13,6 +13,7 @@ import * as ai from '../services/claude.js';
 import { createSampleCase } from '../sample/createSample.js';
 import { deleteFilesQuietly } from '../services/files.js';
 import { assignItemIds, findItem, hasAllIds, knownItems } from '../services/reviews.js';
+import { checkQuotes } from '../services/citations.js';
 
 const router = Router();
 
@@ -52,16 +53,24 @@ const ANALYSES = {
 };
 const FIELD = { contradictions: 'contradictions', legal: 'legalMapping', brief: 'brief' };
 
-// Every reviewable item in a saved analysis needs an id. Analyses saved before reviews existed
-// get theirs here, once. The ids are derived from the content, so two requests doing this at the
-// same time agree, and the conditional update never overwrites a newer run.
-async function ensureItemIds(c) {
+// Brings analyses saved by older versions up to date, once: every reviewable item needs an id,
+// and every quote is checked against the documents. Both are derived from the content, so two
+// requests doing this at the same time agree, and the conditional update never overwrites a
+// newer run.
+async function upgradeAnalyses(c) {
+  let docs = null;
   for (const [kind, field] of Object.entries(FIELD)) {
     const saved = c.analysis?.[field];
-    if (!saved || hasAllIds(kind, saved)) continue;
-    const withIds = assignItemIds(kind, structuredClone(saved));
-    await Case.updateOne({ _id: c._id, [`analysis.${field}.generatedAt`]: saved.generatedAt }, { $set: { [`analysis.${field}`]: withIds } });
-    c.set(`analysis.${field}`, withIds);
+    if (!saved || (saved.quotesChecked && hasAllIds(kind, saved))) continue;
+    const upgraded = structuredClone(saved);
+    if (!upgraded.quotesChecked) {
+      docs ??= await Document.find({ case: c._id }).select('filename pages').lean();
+      checkQuotes(upgraded, docs);
+      upgraded.quotesChecked = true;
+    }
+    assignItemIds(kind, upgraded);
+    await Case.updateOne({ _id: c._id, [`analysis.${field}.generatedAt`]: saved.generatedAt }, { $set: { [`analysis.${field}`]: upgraded } });
+    c.set(`analysis.${field}`, upgraded);
   }
 }
 
@@ -132,7 +141,7 @@ router.get(
   '/:id',
   ah(async (req, res) => {
     const c = await loadCase(req);
-    await ensureItemIds(c);
+    await upgradeAnalyses(c);
     const docs = await Document.find({ case: c._id }).select(DOC_STATUS_FIELDS).lean();
     res.json({ case: c, analysisStatus: analysisStatus(c, docs) });
   })
@@ -212,6 +221,7 @@ router.post(
       const caseInfo = { title: c.title, description: c.description, jurisdiction: c.jurisdiction, charges: c.charges };
       const basis = documentsBasis(docs);
       const result = await fn({ caseInfo, corpus: buildCorpus(docs) });
+      checkQuotes(result, docs);
       // Items that match the previous run, or an existing review, keep their id, so reviews
       // follow them to the new result
       const reviews = await Review.find({ case: c._id, kind: req.params.kind }).select('itemId section label quotes').lean();
@@ -222,6 +232,7 @@ router.post(
         documentCount: docs.length,
         documentIds: docs.map((d) => String(d._id)),
         basis,
+        quotesChecked: true,
       };
 
       // Only cache if the documents didn't change while Claude was working. $set on the one
@@ -267,7 +278,7 @@ router.get(
   '/:id/reviews',
   ah(async (req, res) => {
     const c = await loadCase(req);
-    await ensureItemIds(c);
+    await upgradeAnalyses(c);
     const reviews = await Review.find({ case: c._id }).sort({ updatedAt: -1 }).lean();
     res.json({ reviews: reviews.map((r) => reviewJson(r, Boolean(findItem(r.kind, c.analysis?.[FIELD[r.kind]], r.itemId)))) });
   })
@@ -279,7 +290,7 @@ router.put(
   ah(async (req, res) => {
     const { kind, itemId } = reviewTarget(req);
     const c = await loadCase(req);
-    await ensureItemIds(c);
+    await upgradeAnalyses(c);
     const found = findItem(kind, c.analysis?.[FIELD[kind]], itemId);
     if (!found) throw new HttpError(404, 'This item is no longer in the analysis');
 

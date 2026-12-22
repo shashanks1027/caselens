@@ -1,8 +1,10 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import { Cite, Cites } from './SourceViewer.jsx';
 import Spinner, { formatElapsed } from './Spinner.jsx';
-import { EarlierReviews, ReviewContext, ReviewControls, ReviewScope, ReviewSummary, useFiltering, useReviewClass, useVisible } from './Review.jsx';
-import { itemsOf, matchesFilter, reviewKey } from '../lib/reviews.js';
+import { EarlierReviews, ReviewContext, ReviewControls, ReviewScope, ReviewSummary, isShown, useFiltering, useReviewClass, useVisible } from './Review.jsx';
+import { QuoteSummary } from './QuoteCheck.jsx';
+import { itemsOf } from '../lib/reviews.js';
+import { hasQuoteIssue } from '../lib/citations.js';
 
 export const ANALYSIS_KINDS = ['contradictions', 'legal', 'brief'];
 export const ANALYSIS_FIELD = { contradictions: 'contradictions', legal: 'legalMapping', brief: 'brief' };
@@ -72,6 +74,7 @@ export default function AnalysisTab({ kind, result, state, runningSince, error, 
       enabled: Boolean(result && !result.stale),
       touched,
       touch: (id) => setTouched((t) => (t.has(id) ? t : new Set(t).add(id))),
+      quoteIssues: new Set(itemsOf(kind, result).filter((x) => hasQuoteIssue(x.item)).map((x) => x.id)),
     }),
     [kind, filter, result, touched]
   );
@@ -162,6 +165,7 @@ export default function AnalysisTab({ kind, result, state, runningSince, error, 
           )}
           <ReviewScope.Provider value={scope}>
             {scope.enabled && <ReviewSummary kind={kind} result={result} filter={filter} onFilter={setFilter} shown={shown} />}
+            {result.quotesChecked && <QuoteSummary result={result} onShowProblems={scope.enabled ? () => setFilter('quotes') : null} />}
             {kind === 'contradictions' && <Contradictions r={result} />}
             {kind === 'legal' && <Legal r={result} />}
             {kind === 'brief' && <Brief r={result} />}
@@ -315,12 +319,8 @@ function useAnyVisible(list) {
   const scope = useContext(ReviewScope);
   const reviews = useContext(ReviewContext);
   if (!list?.length) return false;
-  if (!scope || scope.filter === 'all') return true;
   return list.some((p) => isShown(p.id, scope, reviews));
 }
-
-const isShown = (id, scope, reviews) =>
-  scope.touched.has(id) || matchesFilter(reviews?.byKey.get(reviewKey(scope.kind, id))?.status, scope.filter);
 
 function Points({ title, list }) {
   const any = useAnyVisible(list);

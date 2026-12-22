@@ -7,6 +7,7 @@ import { documentsBasis } from '../services/corpus.js';
 import { deleteFilesQuietly, newFileId, saveFile } from '../services/files.js';
 import { textToPdf } from '../services/textPdf.js';
 import { assignItemIds } from '../services/reviews.js';
+import { checkQuotes } from '../services/citations.js';
 import { SAMPLE_CASE, SAMPLE_DOCUMENTS, SAMPLE_ANALYSES, SAMPLE_CHAT } from './sampleCase.js';
 
 // Gives the user their own copy of the sample case, already processed and analysed.
@@ -21,6 +22,8 @@ export async function createSampleCase(owner) {
     const docs = [];
     // One at a time so createdAt keeps the D1..D4 order that the analyses cite
     for (const d of SAMPLE_DOCUMENTS) {
+      const extraction = structuredClone(d.extraction);
+      checkQuotes(extraction, [d], { document: d });
       // A real PDF of the same text, so the sample opens in the page viewer like an upload
       const pdf = textToPdf(d.pages, { footer: (n, total) => `Fictional sample document for CaseLens  ·  ${d.filename}  ·  Page ${n} of ${total}` });
       const fileId = newFileId();
@@ -38,7 +41,7 @@ export async function createSampleCase(owner) {
           chunks: chunkPages(d.pages),
           fileId,
           status: 'ready',
-          extraction: d.extraction,
+          extraction,
         })
       );
     }
@@ -56,7 +59,9 @@ export async function createSampleCase(owner) {
     const analysis = {};
     const KIND = { contradictions: 'contradictions', legalMapping: 'legal', brief: 'brief' };
     for (const [field, result] of Object.entries(SAMPLE_ANALYSES)) {
-      analysis[field] = assignItemIds(KIND[field], { ...attachSources(result, corpus), ...meta });
+      const checked = attachSources(result, corpus);
+      checkQuotes(checked, docs);
+      analysis[field] = assignItemIds(KIND[field], { ...checked, ...meta, quotesChecked: true });
     }
     await Case.updateOne({ _id: c._id }, { $set: { analysis } });
 
