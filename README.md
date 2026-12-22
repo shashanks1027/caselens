@@ -9,7 +9,7 @@ An AI research assistant for criminal case files. Upload witness statements, pol
 - **People**: everyone named across the documents, with their role, the files that mention them, and a link to their events on the timeline
 - **Cited Q&A**: ask questions in plain language; every answer cites the file and page it came from
 
-Every citation opens the original PDF page (rendered with pdf.js) with the quoted passage highlighted on it; a text view of the same page is one click away. A fictional sample case, already processed and analysed, can be opened from the cases page to try everything without uploading files or using API credits.
+Every citation opens the original PDF page (rendered with pdf.js) with the quoted passage highlighted on it; a text view of the same page is one click away. On screens 1,100 px and wider the page opens in a resizable pane beside the case, so you can click from citation to citation and check each one; on smaller screens it opens over the case. A fictional sample case, already processed and analysed, can be opened from the cases page to try everything without uploading files or using API credits.
 
 Built with React, Express, MongoDB and the Claude API.
 

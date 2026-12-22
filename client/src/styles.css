@@ -319,6 +319,20 @@ blockquote footer { font-size: 0.82rem; color: var(--muted); }
 .pdf-stage { position: relative; margin: 0 auto; min-height: 240px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 25%); }
 .pdf-canvas canvas { display: block; }
 .pdf-mark { position: absolute; background: rgb(250 204 21 / 38%); border-bottom: 2px solid rgb(202 138 4 / 85%); border-radius: 2px; mix-blend-mode: multiply; pointer-events: none; }
+/* Docked source pane (wide screens): fixed beside the case, which shrinks to make room */
+html.source-docked .container {
+  --dock-gap: max(0px, calc((100% - var(--dock-width) - 1040px) / 2));
+  margin-left: var(--dock-gap);
+  margin-right: calc(var(--dock-width) + var(--dock-gap));
+}
+.dock-host { position: fixed; top: var(--topbar-h, 0px); right: 0; bottom: 0; width: var(--dock-width); z-index: 9; display: flex; }
+.drawer.docked { position: relative; width: 100%; box-shadow: none; border-left: 1px solid var(--border); }
+.dock-resize { position: absolute; top: 0; bottom: 0; left: -5px; width: 10px; cursor: col-resize; touch-action: none; z-index: 2; }
+.dock-resize::after { content: ''; position: absolute; top: 0; bottom: 0; left: 4px; width: 2px; background: transparent; transition: background 0.15s; }
+.dock-resize:hover::after, .dock-resize:focus-visible::after, .resizing .dock-resize::after { background: var(--accent); }
+.dock-resize:focus-visible { outline: none; }
+.resizing, .resizing * { cursor: col-resize !important; user-select: none !important; }
+.cite-active, .cite-active:hover { background: var(--primary); color: var(--primary-text); }
 .pdf-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 0.5rem; color: #555; background: rgb(255 255 255 / 70%); font-size: 0.9rem; }
 
 @media (max-width: 760px) {
@@ -335,7 +349,8 @@ blockquote footer { font-size: 0.82rem; color: var(--muted); }
 }
 
 @media print {
-  .topbar, .tabs, .no-print, .analysis-head .btn, .drawer-backdrop, .case-head .actions, .case-status, .skip-link { display: none !important; }
+  .topbar, .tabs, .no-print, .analysis-head .btn, .drawer-backdrop, .dock-host, .case-head .actions, .case-status, .skip-link { display: none !important; }
   body { background: #fff; color: #000; }
+  html.source-docked .container { margin: 0 auto; }
   .card { box-shadow: none; border: 0; padding: 0; }
 }

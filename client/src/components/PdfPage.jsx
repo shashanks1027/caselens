@@ -44,7 +44,10 @@ export default function PdfPage({ documentId, filename, pageNumber, quote, zoom,
   const hostRef = useRef(null);
   const [width, setWidth] = useState(0);
   const [pdf, setPdf] = useState(null);
-  const [page, setPage] = useState({ size: null, rects: [], busy: true });
+  const [page, setPage] = useState({ size: null, rects: [], busy: true, for: null });
+  // Highlights belong to one page and quote; never show them for another
+  const showingFor = `${pageNumber}|${quote ?? ''}`;
+  const rects = page.for === showingFor ? page.rects : [];
 
   useEffect(() => {
     let live = true;
@@ -57,11 +60,26 @@ export default function PdfPage({ documentId, filename, pageNumber, quote, zoom,
     };
   }, [documentId, onError]);
 
+  // Fit to the available width. The first size applies at once; later ones (dragging the docked
+  // pane's edge) wait until the size settles, so the page isn't redrawn on every pixel.
   useEffect(() => {
     const el = scrollRef.current;
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth - 32));
+    let timer = null;
+    let measured = false;
+    const apply = () => setWidth(el.clientWidth - 32);
+    const ro = new ResizeObserver(() => {
+      clearTimeout(timer);
+      if (measured) timer = setTimeout(apply, 150);
+      else {
+        measured = true;
+        apply();
+      }
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      clearTimeout(timer);
+      ro.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -95,7 +113,7 @@ export default function PdfPage({ documentId, filename, pageNumber, quote, zoom,
       }
       if (cancelled) return;
       hostRef.current?.replaceChildren(canvas);
-      setPage({ size: { width: viewport.width, height: viewport.height }, rects, busy: false });
+      setPage({ size: { width: viewport.width, height: viewport.height }, rects, busy: false, for: `${pageNumber}|${quote ?? ''}` });
       onFound(found);
     })().catch((e) => {
       if (!cancelled && e?.name !== 'RenderingCancelledException') onError(e.message || 'Could not display this page');
@@ -108,16 +126,21 @@ export default function PdfPage({ documentId, filename, pageNumber, quote, zoom,
 
   // Bring the highlight into view
   useEffect(() => {
-    const first = page.rects[0];
+    const first = rects[0];
     const el = scrollRef.current;
     if (first && el) el.scrollTo({ top: Math.max(0, first.top - el.clientHeight / 3), left: Math.max(0, first.left - 40) });
-  }, [page.rects]);
+  }, [rects]);
 
   return (
     <div className="pdf-scroll" ref={scrollRef}>
-      <div className="pdf-stage" style={page.size ? { width: page.size.width, height: page.size.height } : undefined}>
+      <div
+        className="pdf-stage"
+        style={page.size ? { width: page.size.width, height: page.size.height } : undefined}
+        aria-busy={page.busy}
+        data-highlighted={rects.length ? quote : undefined}
+      >
         <div ref={hostRef} className="pdf-canvas" role="img" aria-label={`Page ${pageNumber} of ${filename}`} />
-        {page.rects.map((r, i) => (
+        {rects.map((r, i) => (
           <div key={i} className="pdf-mark" aria-hidden="true" style={{ left: r.left, top: r.top, width: r.width, height: r.height }} />
         ))}
         {page.busy && (
