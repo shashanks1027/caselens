@@ -4,6 +4,7 @@ import Case from '../models/Case.js';
 import Document from '../models/Document.js';
 import ChatMessage from '../models/ChatMessage.js';
 import { validate } from '../middleware/validate.js';
+import { aiLimiter } from '../middleware/rateLimit.js';
 import { ah, HttpError } from '../middleware/error.js';
 import { buildCorpus, buildTimeline } from '../services/corpus.js';
 import { topChunks } from '../services/retrieval.js';
@@ -11,10 +12,26 @@ import * as ai from '../services/claude.js';
 
 const router = Router();
 
-const caseSchema = z.object({
+const fields = {
   title: z.string().trim().min(3, 'Title must be at least 3 characters').max(150),
-  description: z.string().trim().max(2000).optional().default(''),
+  description: z.string().trim().max(2000),
+  jurisdiction: z.string().trim().max(120),
+  charges: z.string().trim().max(1000),
+};
+
+const createSchema = z.object({
+  title: fields.title,
+  description: fields.description.optional().default(''),
+  jurisdiction: fields.jurisdiction.optional().default(''),
+  charges: fields.charges.optional().default(''),
 });
+
+// No defaults here: with Zod 4 a defaulted field inside .partial() is filled in when absent,
+// which would wipe e.g. the description whenever only the title is edited.
+const updateSchema = z
+  .object(fields)
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, 'Nothing to update');
 
 // Loads a case owned by the current user, or 404s
 async function loadCase(req) {
@@ -38,7 +55,7 @@ router.get(
 
 router.post(
   '/',
-  validate(caseSchema),
+  validate(createSchema),
   ah(async (req, res) => {
     const c = await Case.create({ ...req.body, owner: req.userId });
     res.status(201).json({ case: c });
@@ -55,7 +72,7 @@ router.get(
 
 router.patch(
   '/:id',
-  validate(caseSchema.partial()),
+  validate(updateSchema),
   ah(async (req, res) => {
     const c = await loadCase(req);
     Object.assign(c, req.body);
@@ -91,28 +108,49 @@ const ANALYSES = {
 };
 const FIELD = { contradictions: 'contradictions', legal: 'legalMapping', brief: 'brief' };
 
+// One run per case and analysis type at a time; a second click would only double the bill
+const running = new Set();
+
+const readyIds = async (caseId) =>
+  (await Document.find({ case: caseId, status: 'ready' }).select('_id').lean()).map((d) => String(d._id)).sort();
+
 router.post(
   '/:id/analysis/:kind',
+  aiLimiter,
   ah(async (req, res) => {
     const fn = ANALYSES[req.params.kind];
     if (!fn) throw new HttpError(404, 'Unknown analysis type');
     const c = await loadCase(req);
-    const docs = await Document.find({ case: c._id, status: 'ready' }).lean();
-    if (!docs.length) throw new HttpError(400, 'Upload and process at least one document first');
-    if (req.params.kind === 'contradictions' && docs.length < 2)
-      throw new HttpError(400, 'Contradiction analysis needs at least two documents');
+    const key = `${c._id}:${req.params.kind}`;
+    if (running.has(key)) throw new HttpError(409, 'This analysis is already running');
 
-    const result = await fn({ caseTitle: c.title, corpus: buildCorpus(docs) });
-    const payload = { ...result, generatedAt: new Date(), documentCount: docs.length };
-    c.analysis[FIELD[req.params.kind]] = payload;
-    c.markModified('analysis');
-    await c.save();
-    res.json({ result: payload });
+    running.add(key);
+    try {
+      const docs = await Document.find({ case: c._id, status: 'ready' })
+        .select('filename pages pageCount extraction createdAt')
+        .lean();
+      if (!docs.length) throw new HttpError(400, 'Upload and process at least one document first');
+      if (req.params.kind === 'contradictions' && docs.length < 2)
+        throw new HttpError(400, 'Contradiction analysis needs at least two documents');
+
+      const caseInfo = { title: c.title, description: c.description, jurisdiction: c.jurisdiction, charges: c.charges };
+      const result = await fn({ caseInfo, corpus: buildCorpus(docs) });
+      const usedIds = docs.map((d) => String(d._id)).sort();
+      const payload = { ...result, generatedAt: new Date(), documentCount: docs.length };
+
+      // Only cache if the documents didn't change while Claude was working. $set on the one
+      // field (not save()) so concurrent analyses of the same case don't overwrite each other.
+      const unchanged = JSON.stringify(await readyIds(c._id)) === JSON.stringify(usedIds);
+      if (unchanged) await Case.updateOne({ _id: c._id }, { $set: { [`analysis.${FIELD[req.params.kind]}`]: payload } });
+      res.json({ result: { ...payload, stale: !unchanged } });
+    } finally {
+      running.delete(key);
+    }
   })
 );
 
 // ---------- Chat with the case (retrieval + cited answers) ----------
-const chatSchema = z.object({ question: z.string().trim().min(2).max(2000) });
+const chatSchema = z.object({ question: z.string().trim().min(2, 'Ask a longer question').max(2000) });
 
 router.get(
   '/:id/chat',
@@ -134,6 +172,7 @@ router.delete(
 
 router.post(
   '/:id/chat',
+  aiLimiter,
   validate(chatSchema),
   ah(async (req, res) => {
     const c = await loadCase(req);
@@ -146,7 +185,8 @@ router.post(
     const excerpts = topChunks(allChunks, req.body.question, 8);
     const history = (await ChatMessage.find({ case: c._id }).sort({ createdAt: -1 }).limit(6).lean()).reverse();
 
-    const { answer, usedExcerpts = [] } = await ai.answerQuestion({ question: req.body.question, excerpts, history });
+    const { answer = '', usedExcerpts = [] } = await ai.answerQuestion({ question: req.body.question, excerpts, history });
+    if (!answer.trim()) throw new HttpError(502, 'Claude returned an empty answer. Try rephrasing the question.');
 
     // Citations for every [n] in the answer, plus anything the model said it used
     const cited = new Set(usedExcerpts);

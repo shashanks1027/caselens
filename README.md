@@ -1,2 +1,113 @@
-# caselens
-AI research assistant for criminal case files: timelnes, contradiction finder, cited Q&amp;A, legal mapping nd case briefs (React, Express, MongoDB, Claude API)
+# CaseLens
+
+An AI research assistant for criminal case files. Upload witness statements, police reports, forensic reports and charge sheets, and CaseLens builds:
+
+- **Timeline**: one chronology merged from every document, with each event linked to its source page
+- **Contradiction finder**: conflicts between statements (times, places, identities, sequence), quoted side by side
+- **Legal mapping**: each offence broken into the elements the prosecution must prove, with the evidence for and against each one
+- **Case brief**: parties, key facts, chronology, and the strongest points for prosecution and defence
+- **Cited Q&A**: ask questions in plain language; every answer cites the file and page it came from
+
+Every citation opens the source page with the quoted passage highlighted.
+
+Built with React, Express, MongoDB and the Claude API.
+
+## How it works
+
+```
+Upload PDF/TXT ──► text per page (unpdf) ──► chunks for search
+                        │
+                        ▼  background job, one document at a time
+                Claude: structured extraction
+                (people, events, statements, evidence, each with a page number)
+                        │
+      ┌─────────────────┼──────────────────────────┐
+      ▼                 ▼                          ▼
+  Timeline         Case-wide analyses          Q&A chat
+  (merged from     (contradictions, legal      (BM25 search over chunks,
+  extractions,     mapping, brief: Claude      top 8 excerpts to Claude,
+  no AI call)      reads the full case file)   [n] markers become citations)
+```
+
+- Every Claude response is validated against a schema (structured outputs), so a malformed reply never reaches the database.
+- Analyses are cached on the case and cleared automatically when documents are added, re-run or removed.
+- If the full text of a case is too large for one request, the analyses fall back to the per-document extractions.
+- Refused requests fall back to another model on the server side (`CLAUDE_FALLBACKS`). Case files describe violent crime, which can trip safety classifiers.
+
+## Running it locally
+
+You need **Node.js 22.9+**, **MongoDB** (local, Docker, or a free [MongoDB Atlas](https://www.mongodb.com/atlas) cluster), and access to the Claude API.
+
+```bash
+npm install
+cp server/.env.example server/.env
+```
+
+Edit `server/.env`:
+
+- `MONGODB_URI`: your MongoDB connection string
+- `JWT_SECRET`: a long random string (`node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`)
+- Claude credentials: `ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart`
+
+No local MongoDB? `docker run -d -p 27017:27017 --name caselens-db mongo:7`.
+
+```bash
+npm run dev
+```
+
+This starts the API on http://localhost:4000 and the web app on http://localhost:5173.
+
+## Tests
+
+```bash
+npm test
+```
+
+- Unit tests cover PDF parsing and chunking, search ranking, timeline and corpus building, and how Claude responses and errors are handled.
+- End-to-end API tests run against an in-memory MongoDB with a fake Claude client, so they need no API key and cost nothing. The first run downloads a MongoDB test binary (about 100 MB).
+
+## Deploying
+
+The server serves the built client in production, so you deploy a single web service:
+
+```bash
+npm install && npm run build      # build command
+NODE_ENV=production npm start     # start command
+```
+
+Set `MONGODB_URI`, `JWT_SECRET`, `ANTHROPIC_API_KEY` and `NODE_ENV=production` in the host's environment. `CLIENT_ORIGIN` only matters if the client is served from a different domain.
+
+> Document processing runs in an in-process queue. That's fine for one server instance; for several, move it to a real job queue (see `server/src/services/jobs.js`).
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `CLAUDE_MODEL` | `claude-opus-5-6` | Model for all Claude calls |
+| `CLAUDE_EFFORT_EXTRACT` / `_ANALYSIS` / `_CHAT` | `medium` / `high` / `medium` | How hard Claude thinks per task (`low` to `max`): higher is more thorough and more expensive |
+| `CLAUDE_FALLBACKS` | `on` | Server-side refusal fallback. Set `off` on Bedrock, Vertex AI or Foundry |
+| `MAX_DOC_CHARS` | `1200000` | Largest single document, in characters of text |
+| `MAX_CORPUS_CHARS` | `1600000` | Above this, analyses use extractions instead of full text |
+
+## API
+
+All routes except `/api/auth/register`, `/api/auth/login` and `/api/health` need `Authorization: Bearer <token>`.
+
+| Method | Path | |
+|---|---|---|
+| POST | `/api/auth/register`, `/api/auth/login` | Returns `{ token, user }` |
+| GET | `/api/auth/me` | Current user |
+| GET/POST | `/api/cases` | List / create cases |
+| GET/PATCH/DELETE | `/api/cases/:id` | One case (includes cached analyses) |
+| GET/POST | `/api/cases/:id/documents` | List / upload (`multipart/form-data`, field `files`, PDF or TXT, max 10 × 15 MB) |
+| GET/DELETE | `/api/documents/:docId` | One document with its page text / remove |
+| POST | `/api/documents/:docId/reprocess` | Run extraction again |
+| GET | `/api/cases/:id/timeline` | Merged chronology |
+| POST | `/api/cases/:id/analysis/:kind` | `contradictions`, `legal` or `brief` |
+| GET/POST/DELETE | `/api/cases/:id/chat` | Q&A history / ask / clear |
+
+## Privacy and limits
+
+- **Case files are sensitive.** Document text is sent to the Claude API for analysis. Claude Opus 5.6 requires 30-day data retention; organizations on zero data retention should set `CLAUDE_MODEL=claude-opus-5-5`.
+- Scanned PDFs without a text layer are rejected; run OCR first.
+- Analyses are research aids, not legal advice. Check every point against the source documents.
