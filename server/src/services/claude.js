@@ -48,6 +48,10 @@ async function structured({ system = SHARED_SYSTEM, content, schema, effort, max
       res = await getClient().beta.messages.stream(params).finalMessage();
     } catch (err) {
       if (err instanceof Anthropic.APIError) throw toHttpError(err, label);
+      if (err instanceof Anthropic.CredentialsError) {
+        console.error('No Claude API credentials:', err.message);
+        throw new HttpError(500, 'The AI service is not configured (set ANTHROPIC_API_KEY on the server).');
+      }
       // Output that failed to parse against the schema: one retry, then give up
       if (attempt < 2) continue;
       throw new HttpError(502, `Claude returned an unreadable ${label}. Try again.`);

@@ -76,6 +76,15 @@ test('API rate limits map to 503 and bad credentials to a configuration error', 
   await assert.rejects(ai.generateBrief({ caseInfo, corpus }), (e) => e.status === 500 && /ANTHROPIC_API_KEY/.test(e.message));
 });
 
+test('missing credentials say so instead of retrying', async () => {
+  const fake = fakeClaude(() => {
+    throw new Anthropic.CredentialsError('Could not resolve authentication method.');
+  });
+  ai.setClientForTests(fake);
+  await assert.rejects(ai.extractDocument({ filename: 'a', pagedText: 'x' }), (e) => e.status === 500 && /ANTHROPIC_API_KEY/.test(e.message));
+  assert.equal(fake.calls.length, 1);
+});
+
 test('chat includes numbered excerpts and prior turns', async () => {
   const fake = fakeClaude(() => ok({ answer: 'a', usedExcerpts: [] }));
   ai.setClientForTests(fake);
