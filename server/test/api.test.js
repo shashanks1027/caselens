@@ -272,7 +272,7 @@ test('reprocessing a document runs extraction again', async () => {
 
 // ---------------------------------------------------------------- analyses
 
-test('analyses run on ready documents, link citations, cache, and clear when documents change', async () => {
+test('analyses run on ready documents, link citations, and cache', async () => {
   const { auth } = await signUp();
   const c = await newCase(auth);
   const [, docB] = await uploadAndProcess(auth, c._id, [['a.txt', WITNESS_A], ['b.txt', WITNESS_B]]);
@@ -287,20 +287,72 @@ test('analyses run on ready documents, link citations, cache, and clear when doc
   for (const kind of ['legal', 'brief']) {
     assert.equal((await request(app).post(`/api/cases/${c._id}/analysis/${kind}`).set(auth)).status, 200);
   }
-  let saved = (await request(app).get(`/api/cases/${c._id}`).set(auth)).body.case.analysis;
+  const res = await request(app).get(`/api/cases/${c._id}`).set(auth);
+  const saved = res.body.case.analysis;
   assert.equal(saved.contradictions.documentCount, 2);
   assert.equal(saved.legalMapping.offences[0].elements[0].evidence[0].filename, 'b.txt');
   assert.ok(saved.brief.generatedAt);
+  for (const kind of ['contradictions', 'legal', 'brief']) {
+    assert.deepEqual(res.body.analysisStatus[kind], { state: 'current', runningSince: null });
+  }
+});
 
-  await request(app).delete(`/api/documents/${docB._id}`).set(auth);
-  saved = (await request(app).get(`/api/cases/${c._id}`).set(auth)).body.case.analysis;
-  assert.deepEqual(saved, { contradictions: null, legalMapping: null, brief: null });
+test('analyses go out of date when documents change, and are dropped when a document they used is deleted', async () => {
+  const { auth } = await signUp();
+  const c = await newCase(auth);
+  const [docA] = await uploadAndProcess(auth, c._id, [['a.txt', WITNESS_A], ['b.txt', WITNESS_B]]);
+  await request(app).post(`/api/cases/${c._id}/analysis/contradictions`).set(auth);
+  await request(app).post(`/api/cases/${c._id}/analysis/brief`).set(auth);
+  const status = async () => (await request(app).get(`/api/cases/${c._id}`).set(auth)).body;
+
+  // A new document: results are kept but reported as out of date
+  await uploadAndProcess(auth, c._id, [['c.txt', 'Statement of C.\n2024-03-06 Police arrive.']]);
+  let s = await status();
+  assert.equal(s.analysisStatus.contradictions.state, 'outdated');
+  assert.equal(s.analysisStatus.legal.state, 'none');
+  assert.ok(s.case.analysis.contradictions);
+
+  // Re-running brings it up to date; so does reprocessing make it out of date again
+  await request(app).post(`/api/cases/${c._id}/analysis/contradictions`).set(auth);
+  assert.equal((await status()).analysisStatus.contradictions.state, 'current');
+  await request(app).post(`/api/documents/${docA._id}/reprocess`).set(auth);
+  await whenIdle();
+  assert.equal((await status()).analysisStatus.contradictions.state, 'outdated');
+
+  // Deleting a document that never got processed keeps the results
+  const [scan] = await uploadAndProcess(auth, c._id, [['scan.pdf', makePdf(['']).toString('latin1')]]);
+  await request(app).delete(`/api/documents/${scan._id}`).set(auth);
+  assert.ok((await status()).case.analysis.brief);
+
+  // Deleting one they cite drops them
+  await request(app).delete(`/api/documents/${docA._id}`).set(auth);
+  s = await status();
+  assert.deepEqual(s.case.analysis, { contradictions: null, legalMapping: null, brief: null });
+  assert.equal(s.analysisStatus.brief.state, 'none');
+});
+
+test('the case list reports document and analysis status', async () => {
+  const { auth } = await signUp();
+  const c = await newCase(auth);
+  await newCase(auth, { title: 'Empty case' });
+  await uploadAndProcess(auth, c._id, [['a.txt', WITNESS_A], ['scan.pdf', makePdf(['']).toString('latin1')]]);
+  await request(app).post(`/api/cases/${c._id}/analysis/brief`).set(auth);
+
+  const { cases } = (await request(app).get('/api/cases').set(auth)).body;
+  const full = cases.find((x) => x._id === c._id);
+  assert.equal(full.documentCount, 2);
+  assert.deepEqual(full.documents, { ready: 1, processing: 0, failed: 1 });
+  assert.deepEqual(full.analyses, { contradictions: 'none', legal: 'none', brief: 'current' });
+  assert.equal(full.analysis, undefined, 'analysis bodies are not sent in the list');
+  const empty = cases.find((x) => x.title === 'Empty case');
+  assert.deepEqual(empty.documents, { ready: 0, processing: 0, failed: 0 });
 });
 
 test('analysis guards: unknown type, too few documents, duplicate runs', async () => {
   const { auth } = await signUp();
   const c = await newCase(auth);
   assert.equal((await request(app).post(`/api/cases/${c._id}/analysis/astrology`).set(auth)).status, 404);
+  assert.equal((await request(app).post(`/api/cases/${c._id}/analysis/constructor`).set(auth)).status, 404);
   assert.equal((await request(app).post(`/api/cases/${c._id}/analysis/brief`).set(auth)).status, 400);
 
   await uploadAndProcess(auth, c._id, [['a.txt', WITNESS_A]]);
@@ -339,4 +391,61 @@ test('chat answers carry citations to the right file and page, and history persi
   assert.equal(history.body.messages.length, 2);
   assert.equal((await request(app).delete(`/api/cases/${c._id}/chat`).set(auth)).status, 204);
   assert.equal((await request(app).get(`/api/cases/${c._id}/chat`).set(auth)).body.messages.length, 0);
+});
+
+// ---------------------------------------------------------------- people
+
+test('people are merged across documents with their roles and event counts', async () => {
+  const { auth } = await signUp();
+  const c = await newCase(auth);
+  const { body } = await request(app).post('/api/cases/sample').set(auth);
+  const { people } = (await request(app).get(`/api/cases/${body.case._id}/people`).set(auth)).body;
+  const deepak = people.find((p) => p.name === 'Deepak Arora');
+  assert.deepEqual(deepak.roles, ['victim']);
+  // Sunita Joshi's statement never names him, so 3 of the 4 documents
+  assert.deepEqual(deepak.documents.map((d) => d.filename), ['fir-0012-2025.txt', 'statement-ramesh-yadav.txt', 'postmortem-deepak-arora.txt']);
+  assert.ok(deepak.eventCount >= 4);
+  // "SI Kavita Rane" appears once, with the title kept
+  assert.equal(people.filter((p) => /Kavita Rane/.test(p.name)).length, 1);
+  assert.equal((await request(app).get(`/api/cases/${c._id}/people`).set(auth)).body.people.length, 0);
+});
+
+// ---------------------------------------------------------------- sample case
+
+test('the sample case is created once per user, fully analysed, with working citations', async () => {
+  const { auth } = await signUp();
+  const first = await request(app).post('/api/cases/sample').set(auth);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  const id = first.body.case._id;
+  assert.equal(first.body.case.sample, true);
+
+  const again = await request(app).post('/api/cases/sample').set(auth);
+  assert.equal(again.status, 200);
+  assert.equal(again.body.case._id, id);
+
+  const res = await request(app).get(`/api/cases/${id}`).set(auth);
+  for (const kind of ['contradictions', 'legal', 'brief']) assert.equal(res.body.analysisStatus[kind].state, 'current');
+
+  const { documents } = (await request(app).get(`/api/cases/${id}/documents`).set(auth)).body;
+  assert.equal(documents.length, 4);
+  assert.ok(documents.every((d) => d.status === 'ready'));
+  const ids = new Set(documents.map((d) => d._id));
+  const statement = res.body.case.analysis.contradictions.contradictions[0].statements[0];
+  assert.ok(ids.has(statement.documentId));
+  assert.equal(statement.filename, 'statement-ramesh-yadav.txt');
+
+  const timeline = (await request(app).get(`/api/cases/${id}/timeline`).set(auth)).body.events;
+  assert.ok(timeline.length >= 10);
+
+  const chat = (await request(app).get(`/api/cases/${id}/chat`).set(auth)).body.messages;
+  assert.equal(chat.length, 2);
+  assert.ok(chat[1].citations.every((x) => ids.has(x.documentId)));
+  assert.equal(fake.calls.length, 0, 'no Claude calls');
+
+  // Other users can't see it, and get their own copy
+  const other = await signUp('bo@example.com');
+  assert.equal((await request(app).get(`/api/cases/${id}`).set(other.auth)).status, 404);
+  const theirs = await request(app).post('/api/cases/sample').set(other.auth);
+  assert.equal(theirs.status, 201);
+  assert.notEqual(theirs.body.case._id, id);
 });

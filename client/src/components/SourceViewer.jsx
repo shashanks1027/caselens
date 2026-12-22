@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { api } from '../api.js';
 
 const SourceContext = createContext(() => {});
@@ -51,6 +51,16 @@ function SourcePanel({ target, onClose }) {
   const [page, setPage] = useState(target.page || 1);
   const [error, setError] = useState('');
   const markRef = useRef(null);
+  const panelRef = useRef(null);
+  const closeRef = useRef(null);
+  const titleId = useId();
+
+  // Move focus into the panel, and give it back to whatever opened it on close
+  useEffect(() => {
+    const opener = document.activeElement;
+    closeRef.current?.focus();
+    return () => opener?.focus?.();
+  }, []);
 
   useEffect(() => {
     setPage(target.page || 1);
@@ -65,7 +75,25 @@ function SourcePanel({ target, onClose }) {
   }, [target]);
 
   useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && onClose();
+    const onKey = (e) => {
+      if (e.key === 'Escape') onClose();
+      // Keep Tab inside the panel while it's open
+      if (e.key === 'Tab' && panelRef.current) {
+        const els = [...panelRef.current.querySelectorAll('button:not(:disabled), [href], [tabindex]:not([tabindex="-1"])')];
+        if (!els.length) return;
+        const [first, last] = [els[0], els.at(-1)];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        } else if (!panelRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
@@ -79,13 +107,20 @@ function SourcePanel({ target, onClose }) {
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
-      <aside className="drawer" onClick={(e) => e.stopPropagation()} aria-label="Source document">
+      <aside
+        ref={panelRef}
+        className="drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="drawer-head">
           <div>
-            <strong>{doc?.filename || target.filename || 'Document'}</strong>
-            {total > 0 && <div className="muted small">Page {page} of {total}</div>}
+            <strong id={titleId}>{doc?.filename || target.filename || 'Document'}</strong>
+            {total > 0 && <div className="muted small" aria-live="polite">Page {page} of {total}</div>}
           </div>
-          <button className="btn btn-ghost" onClick={onClose} aria-label="Close">
+          <button ref={closeRef} className="btn btn-ghost" onClick={onClose} aria-label="Close source">
             ✕
           </button>
         </div>
@@ -93,7 +128,7 @@ function SourcePanel({ target, onClose }) {
         {!doc && !error && <p className="muted">Loading…</p>}
         {doc && (
           <>
-            <div className="page-text" ref={markRef}>
+            <div className="page-text" ref={markRef} tabIndex={0} aria-label={`Text of page ${page}`}>
               {text ? highlight(text, page === target.page ? target.quote : null) : <span className="muted">No text on this page.</span>}
             </div>
             <div className="drawer-foot">

@@ -72,3 +72,54 @@ test('attachSources adds documentId and filename to every D-ref citation', () =>
   assert.equal(out.items[0].citations[1].documentId, undefined, 'unknown refs are left alone');
   assert.equal(out.corpusMode, 'full');
 });
+
+test('personKey ignores titles, punctuation and case', async () => {
+  const { personKey } = await import('../src/services/corpus.js');
+  assert.equal(personKey('SI Kavita Rane'), 'kavita rane');
+  assert.equal(personKey('Dr. Meera  Iyer'), 'meera iyer');
+  assert.equal(personKey('Mr Dr John'), 'john');
+  assert.equal(personKey('Drake'), 'drake');
+  assert.equal(personKey(''), '');
+});
+
+test('buildPeople merges people across documents and counts their events', async () => {
+  const { buildPeople } = await import('../src/services/corpus.js');
+  const people = buildPeople([
+    {
+      _id: 'd1',
+      filename: 'fir.pdf',
+      extraction: {
+        people: [{ name: 'Ravi Kumar', role: 'Witness', description: 'Saw it' }],
+        events: [{ description: 'x', people: ['Ravi Kumar', 'Mr. Ravi Kumar'] }, { description: 'y', people: ['Asha'] }],
+      },
+    },
+    {
+      _id: 'd2',
+      filename: 'stmt.pdf',
+      extraction: { people: [{ name: 'Mr. Ravi Kumar', role: 'witness', description: 'Saw the accused run' }], events: [] },
+    },
+  ]);
+  assert.equal(people.length, 2);
+  const [ravi, asha] = people;
+  assert.equal(ravi.name, 'Mr. Ravi Kumar');
+  assert.deepEqual(ravi.roles, ['witness']);
+  assert.equal(ravi.description, 'Saw the accused run');
+  assert.deepEqual(ravi.documents.map((d) => d.filename), ['fir.pdf', 'stmt.pdf']);
+  assert.equal(ravi.eventCount, 1, 'two spellings in one event count once');
+  assert.deepEqual([asha.name, asha.roles, asha.eventCount], ['Asha', [], 1]);
+});
+
+test('analysisState compares against the documents an analysis used', async () => {
+  const { analysisState, documentsBasis } = await import('../src/services/corpus.js');
+  const t = new Date('2024-01-01');
+  const a = { _id: 'a', status: 'ready', updatedAt: t };
+  const b = { _id: 'b', status: 'ready', updatedAt: t };
+  const failed = { _id: 'c', status: 'failed', updatedAt: t };
+  const saved = { basis: documentsBasis([a, b]) };
+  assert.equal(analysisState(null, [a]), 'none');
+  assert.equal(analysisState(saved, [b, a, failed]), 'current');
+  assert.equal(analysisState(saved, [a]), 'outdated');
+  assert.equal(analysisState(saved, [a, { ...b, updatedAt: new Date('2024-02-01') }]), 'outdated');
+  // Older results without a basis fall back to the document count
+  assert.equal(analysisState({ documentCount: 2 }, [a, b]), 'current');
+});

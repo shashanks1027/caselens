@@ -1,22 +1,116 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Cite } from './SourceViewer.jsx';
+import Spinner from './Spinner.jsx';
 
 const SUGGESTIONS = ['Who are the key witnesses and what did each see?', 'What physical evidence links the accused to the scene?', 'Where do the timings in the statements disagree?'];
 
-// Turns "text [1] more [2]" into text with clickable citation markers
+// Inline formatting: **bold**, *italic*, `code` and [n] citation markers. Built as React
+// elements, never as HTML, so nothing in an answer can inject markup.
+const INLINE = /(\*\*[^*\n]+\*\*|\*[^*\s][^*\n]*\*|`[^`\n]+`|\[\d+\])/g;
+
+function Inline({ text, byN }) {
+  return text.split(INLINE).map((part, i) => {
+    if (!part) return null;
+    const cite = /^\[(\d+)\]$/.exec(part);
+    if (cite) return byN[cite[1]] ? <Cite key={i} c={byN[cite[1]]} label={cite[1]} /> : <Fragment key={i}>{part}</Fragment>;
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) return <strong key={i}>{part.slice(2, -2)}</strong>;
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) return <code key={i}>{part.slice(1, -1)}</code>;
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) return <em key={i}>{part.slice(1, -1)}</em>;
+    return <Fragment key={i}>{part}</Fragment>;
+  });
+}
+
+// Block formatting: paragraphs, "- " / "1. " lists and "#" headings
+function parseBlocks(text) {
+  const blocks = [];
+  for (const line of text.split('\n')) {
+    const bullet = /^\s*[-*•]\s+(.*)$/.exec(line);
+    const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    const heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
+    const last = blocks.at(-1);
+    if (bullet || numbered) {
+      const type = bullet ? 'ul' : 'ol';
+      if (last?.type === type) last.items.push((bullet || numbered)[1]);
+      else blocks.push({ type, items: [(bullet || numbered)[1]] });
+    } else if (heading) {
+      blocks.push({ type: 'h', text: heading[1] });
+    } else if (!line.trim()) {
+      blocks.push({ type: 'gap' });
+    } else if (last?.type === 'p') {
+      last.text += `\n${line}`;
+    } else {
+      blocks.push({ type: 'p', text: line });
+    }
+  }
+  return blocks.filter((b) => b.type !== 'gap');
+}
+
 function AnswerText({ text, citations }) {
   const byN = Object.fromEntries((citations || []).map((c) => [c.n, c]));
-  return text.split('\n').map((line, li) => (
-    <p key={li}>
-      {line.split(/(\[\d+\])/g).map((part, i) => {
-        const m = /^\[(\d+)\]$/.exec(part);
-        if (!m) return <Fragment key={i}>{part}</Fragment>;
-        const c = byN[m[1]];
-        return c ? <Cite key={i} c={c} label={m[1]} /> : <Fragment key={i}>{part}</Fragment>;
-      })}
-    </p>
-  ));
+  return parseBlocks(text).map((b, i) => {
+    if (b.type === 'h') return <p key={i} className="answer-heading"><Inline text={b.text} byN={byN} /></p>;
+    if (b.type === 'p') return <p key={i}><Inline text={b.text} byN={byN} /></p>;
+    const List = b.type;
+    return (
+      <List key={i}>
+        {b.items.map((item, j) => (
+          <li key={j}><Inline text={item} byN={byN} /></li>
+        ))}
+      </List>
+    );
+  });
+}
+
+// Plain text for pasting into notes: markers become "(statement.pdf p.2)", formatting is dropped
+export function answerToPlainText(text, citations) {
+  const byN = Object.fromEntries((citations || []).map((c) => [c.n, c]));
+  return text
+    .replace(/(?:\[\d+\])+/g, (run) => {
+      const refs = [...run.matchAll(/\[(\d+)\]/g)].map((m) => byN[m[1]]).filter(Boolean);
+      return refs.length ? ` (${refs.map((c) => `${c.filename} p.${c.page}`).join('; ')})` : '';
+    })
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/ +\(/g, ' (');
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Older browsers, or clipboard access blocked
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  }
+}
+
+function CopyButton({ message }) {
+  const [state, setState] = useState('');
+  useEffect(() => {
+    if (!state) return;
+    const t = setTimeout(() => setState(''), 2000);
+    return () => clearTimeout(t);
+  }, [state]);
+  return (
+    <button
+      type="button"
+      className="btn btn-ghost btn-sm"
+      onClick={async () => setState((await copyText(answerToPlainText(message.content, message.citations))) ? 'Copied' : "Couldn't copy")}
+    >
+      <span aria-live="polite">{state || 'Copy'}</span>
+    </button>
+  );
 }
 
 export default function ChatTab({ caseId, readyCount }) {
@@ -32,7 +126,11 @@ export default function ChatTab({ caseId, readyCount }) {
       .catch((e) => setError(e.message));
   }, [caseId]);
 
-  useEffect(() => endRef.current?.scrollIntoView({ block: 'end' }), [messages, busy]);
+  // Braces matter: scrollIntoView() returns a Promise in current Chromium, and an arrow that
+  // returned it would hand React a non-function "cleanup" that crashes on the next render
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: 'end' });
+  }, [messages, busy]);
 
   async function ask(q) {
     const text = q.trim();
@@ -79,6 +177,9 @@ export default function ChatTab({ caseId, readyCount }) {
             {m.role === 'assistant' ? (
               <>
                 <AnswerText text={m.content} citations={m.citations} />
+                <div className="msg-tools">
+                  <CopyButton message={m} />
+                </div>
                 {m.citations?.length > 0 && (
                   <details className="sources">
                     <summary>{m.citations.length} source{m.citations.length === 1 ? '' : 's'}</summary>
@@ -96,7 +197,11 @@ export default function ChatTab({ caseId, readyCount }) {
             )}
           </div>
         ))}
-        {busy && <div className="msg msg-assistant muted">Reading the documents…</div>}
+        {busy && (
+          <div className="msg msg-assistant muted" role="status">
+            <Spinner /> Reading the documents…
+          </div>
+        )}
         <div ref={endRef} />
       </div>
       {error && <p className="error" role="alert">{error}</p>}
@@ -118,6 +223,7 @@ export default function ChatTab({ caseId, readyCount }) {
           }}
           rows={2}
           maxLength={2000}
+          aria-label="Your question"
           placeholder="Ask about the case…"
         />
         <div className="chat-actions">

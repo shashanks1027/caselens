@@ -46,11 +46,15 @@ export function whenIdle() {
   return running ? new Promise((resolve) => idleWaiters.push(resolve)) : Promise.resolve();
 }
 
-export async function clearAnalyses(caseId) {
-  await Case.updateOne(
-    { _id: caseId },
-    { $set: { 'analysis.contradictions': null, 'analysis.legalMapping': null, 'analysis.brief': null } }
-  );
+// Drops the cached analyses that were built from this document (they would cite a document
+// that no longer exists). Analyses that didn't use it are kept.
+export async function clearAnalysesUsing(caseId, docId) {
+  const c = await Case.findById(caseId).select('analysis').lean();
+  const $set = {};
+  for (const [field, saved] of Object.entries(c?.analysis || {})) {
+    if (saved && (!saved.documentIds || saved.documentIds.includes(String(docId)))) $set[`analysis.${field}`] = null;
+  }
+  if (Object.keys($set).length) await Case.updateOne({ _id: caseId }, { $set });
 }
 
 export async function processDocument(docId) {
@@ -68,10 +72,9 @@ export async function processDocument(docId) {
     update = { $set: { status: 'failed', error: err.message } };
   }
 
-  // updateOne rather than save(): the document may have been deleted while Claude was working
-  const { matchedCount } = await Document.updateOne({ _id: doc._id }, update);
-  // The case-wide analyses no longer reflect the documents
-  if (matchedCount) await clearAnalyses(doc.case);
+  // updateOne rather than save(): the document may have been deleted while Claude was working.
+  // Cached case analyses are kept; the API reports them as out of date until they're re-run.
+  await Document.updateOne({ _id: doc._id }, update);
 }
 
 export async function resumePending() {

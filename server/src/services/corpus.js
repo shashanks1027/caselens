@@ -100,3 +100,86 @@ export function buildTimeline(docs) {
   const undated = events.filter((e) => e.sortKey === null);
   return [...dated, ...undated].map(({ sortKey, ...e }) => e);
 }
+
+// ---------------------------------------------------------------------------
+// People mentioned across the case
+// ---------------------------------------------------------------------------
+
+const HONORIFIC = /^(mr|mrs|ms|miss|dr|prof|shri|sri|smt|kumari|si|asi|psi|insp|inspector|constable|const|hc|pc|sgt|det|officer)\s+/;
+
+// "SI Kavita Rane" and "Kavita Rane." are the same person; "Kavita" alone is not merged
+export function personKey(name) {
+  let k = String(name ?? '')
+    .toLowerCase()
+    .replace(/[.,'’"()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  while (HONORIFIC.test(k)) k = k.replace(HONORIFIC, '');
+  return k;
+}
+
+/**
+ * Merges the people from every document's extraction into one list, with the documents that
+ * mention each person and how many timeline events involve them.
+ */
+export function buildPeople(docs) {
+  const people = new Map();
+  const entry = (name) => {
+    const key = personKey(name);
+    if (!key) return null;
+    if (!people.has(key)) people.set(key, { key, name, roles: [], description: '', documents: [], eventCount: 0 });
+    const p = people.get(key);
+    if (name.length > p.name.length) p.name = name; // keep the fullest form, e.g. with a title
+    return p;
+  };
+  const addDoc = (p, d) => {
+    if (!p.documents.some((x) => x.documentId === String(d._id))) p.documents.push({ documentId: String(d._id), filename: d.filename });
+  };
+
+  for (const d of docs) {
+    for (const x of d.extraction?.people || []) {
+      const p = entry(x.name);
+      if (!p) continue;
+      const role = String(x.role ?? '').trim().toLowerCase();
+      if (role && !p.roles.includes(role)) p.roles.push(role);
+      if (x.description && x.description.length > p.description.length) p.description = x.description;
+      addDoc(p, d);
+    }
+    for (const e of d.extraction?.events || []) {
+      const seen = new Set();
+      for (const name of e.people || []) {
+        const p = entry(name);
+        if (!p || seen.has(p.key)) continue;
+        seen.add(p.key);
+        p.eventCount += 1;
+        addDoc(p, d);
+      }
+    }
+  }
+
+  return [...people.values()].sort(
+    (a, b) => b.documents.length - a.documents.length || b.eventCount - a.eventCount || a.name.localeCompare(b.name)
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Is a cached analysis still current?
+// ---------------------------------------------------------------------------
+
+// Identifies the exact set of processed documents an analysis was run on (pass only the ready
+// ones). Reprocessing a document changes its updatedAt, so that also makes the analysis out of date.
+export function documentsBasis(readyDocs) {
+  return readyDocs
+    .map((d) => `${d._id}@${new Date(d.updatedAt).getTime()}`)
+    .sort()
+    .join(',');
+}
+
+// 'none' | 'current' | 'outdated'
+export function analysisState(saved, docs) {
+  if (!saved) return 'none';
+  const ready = docs.filter((d) => d.status === 'ready');
+  // Results saved before `basis` existed only recorded how many documents they used
+  const current = saved.basis !== undefined ? saved.basis === documentsBasis(ready) : saved.documentCount === ready.length;
+  return current ? 'current' : 'outdated';
+}

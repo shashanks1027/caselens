@@ -2,6 +2,15 @@ import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Cite } from './SourceViewer.jsx';
 
+// Lower-case, no punctuation, no leading titles: "SI Kavita Rane" finds "Kavita Rane"
+const HONORIFIC = /^(mr|mrs|ms|miss|dr|prof|shri|sri|smt|kumari|si|asi|psi|insp|inspector|constable|const|hc|pc|sgt|det|officer)\s+/;
+function normalize(s) {
+  let k = String(s ?? '').toLowerCase().replace(/[.,'’"()]/g, ' ').replace(/\s+/g, ' ').trim();
+  while (HONORIFIC.test(k)) k = k.replace(HONORIFIC, '');
+  return k;
+}
+export const matches = (text, query) => normalize(text).includes(normalize(query));
+
 function formatDate(date) {
   if (!date) return 'Date unknown';
   const parts = date.split('-');
@@ -11,10 +20,9 @@ function formatDate(date) {
   return d.toLocaleDateString(undefined, opts);
 }
 
-export default function TimelineTab({ caseId, readyCount, docsKey }) {
+export default function TimelineTab({ caseId, readyCount, docsKey, filter, onFilter }) {
   const [events, setEvents] = useState(null);
   const [error, setError] = useState('');
-  const [filter, setFilter] = useState('');
 
   useEffect(() => {
     api(`/cases/${caseId}/timeline`)
@@ -27,9 +35,8 @@ export default function TimelineTab({ caseId, readyCount, docsKey }) {
   if (!events) return <p className="muted">Loading…</p>;
   if (!events.length) return <p className="muted center pad">No dated events were found in the documents.</p>;
 
-  const q = filter.trim().toLowerCase();
-  const shown = q
-    ? events.filter((e) => [e.description, e.location, e.source, e.filename, ...(e.people || [])].join(' ').toLowerCase().includes(q))
+  const shown = filter.trim()
+    ? events.filter((e) => matches([e.description, e.location, e.source, e.filename, ...(e.people || [])].join(' | '), filter))
     : events;
 
   // Group consecutive events on the same date
@@ -43,11 +50,23 @@ export default function TimelineTab({ caseId, readyCount, docsKey }) {
   return (
     <section>
       <div className="toolbar">
-        <input type="search" placeholder="Filter by person, place, word…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input
+          type="search"
+          placeholder="Filter by person, place, word…"
+          aria-label="Filter events"
+          value={filter}
+          onChange={(e) => onFilter(e.target.value)}
+        />
         <span className="muted small">
           {shown.length} of {events.length} events from {readyCount} document{readyCount === 1 ? '' : 's'}
         </span>
+        {filter && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onFilter('')}>
+            Clear filter
+          </button>
+        )}
       </div>
+      {shown.length === 0 && <p className="muted center pad">No events match "{filter}".</p>}
       <ol className="timeline">
         {groups.map((g, i) => (
           <li key={i} className="tl-group">

@@ -260,8 +260,10 @@ function caseHeader(caseInfo) {
   return lines.join('\n');
 }
 
-// The corpus block is identical across the three analyses, so it is cached:
-// running contradictions, legal mapping and the brief back to back re-reads it cheaply.
+// The corpus block is cached, so re-running the same analysis within a few minutes (a retry
+// after a parse failure, or "Run again") re-reads it cheaply. The three analyses don't share
+// the entry: each uses a different structured-output schema, and changing the output format
+// starts the cache over.
 function analysisContent(caseInfo, corpus, task) {
   return [
     { type: 'text', text: `${caseHeader(caseInfo)}\n\n${corpus.text}`, cache_control: { type: 'ephemeral' } },

@@ -6,9 +6,10 @@ import ChatMessage from '../models/ChatMessage.js';
 import { validate } from '../middleware/validate.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
 import { ah, HttpError } from '../middleware/error.js';
-import { buildCorpus, buildTimeline } from '../services/corpus.js';
+import { analysisState, buildCorpus, buildPeople, buildTimeline, documentsBasis } from '../services/corpus.js';
 import { topChunks } from '../services/retrieval.js';
 import * as ai from '../services/claude.js';
+import { createSampleCase } from '../sample/createSample.js';
 
 const router = Router();
 
@@ -40,16 +41,65 @@ async function loadCase(req) {
   return c;
 }
 
+// Case-wide AI analyses, cached on the case
+const ANALYSES = {
+  contradictions: ai.findContradictions,
+  legal: ai.mapLegalElements,
+  brief: ai.generateBrief,
+};
+const FIELD = { contradictions: 'contradictions', legal: 'legalMapping', brief: 'brief' };
+
+// Analyses in progress, "caseId:kind" -> start time. One run per case and type at a time;
+// a second click would only double the bill.
+const running = new Map();
+
+// Per analysis: 'none' | 'current' | 'outdated', and when it started if it's running now
+function analysisStatus(c, docs) {
+  return Object.fromEntries(
+    Object.entries(FIELD).map(([kind, field]) => [
+      kind,
+      { state: analysisState(c.analysis?.[field], docs), runningSince: running.get(`${c._id}:${kind}`) ?? null },
+    ])
+  );
+}
+
+const DOC_STATUS_FIELDS = 'case status updatedAt';
+
 router.get(
   '/',
   ah(async (req, res) => {
-    const cases = await Case.find({ owner: req.userId }).sort({ updatedAt: -1 }).select('-analysis').lean();
-    const counts = await Document.aggregate([
-      { $match: { case: { $in: cases.map((c) => c._id) } } },
-      { $group: { _id: '$case', n: { $sum: 1 } } },
-    ]);
-    const byId = Object.fromEntries(counts.map((c) => [String(c._id), c.n]));
-    res.json({ cases: cases.map((c) => ({ ...c, documentCount: byId[String(c._id)] || 0 })) });
+    const summary = {};
+    for (const field of Object.values(FIELD)) {
+      for (const k of ['basis', 'documentCount']) summary[`analysis.${field}.${k}`] = 1;
+    }
+    const cases = await Case.find({ owner: req.userId })
+      .sort({ updatedAt: -1 })
+      .select({ title: 1, description: 1, jurisdiction: 1, charges: 1, sample: 1, createdAt: 1, updatedAt: 1, ...summary })
+      .lean();
+    const docs = await Document.find({ case: { $in: cases.map((c) => c._id) } }).select(DOC_STATUS_FIELDS).lean();
+
+    res.json({
+      cases: cases.map(({ analysis, ...c }) => {
+        const own = docs.filter((d) => String(d.case) === String(c._id));
+        const count = (status) => own.filter((d) => d.status === status).length;
+        const status = analysisStatus({ ...c, analysis }, own);
+        return {
+          ...c,
+          documentCount: own.length,
+          documents: { ready: count('ready'), processing: count('processing'), failed: count('failed') },
+          analyses: Object.fromEntries(Object.entries(status).map(([kind, s]) => [kind, s.runningSince ? 'running' : s.state])),
+        };
+      }),
+    });
+  })
+);
+
+// Adds the fictional sample case (already processed and analysed) to the user's account
+router.post(
+  '/sample',
+  ah(async (req, res) => {
+    const { case: c, created } = await createSampleCase(req.userId);
+    res.status(created ? 201 : 200).json({ case: c });
   })
 );
 
@@ -66,7 +116,8 @@ router.get(
   '/:id',
   ah(async (req, res) => {
     const c = await loadCase(req);
-    res.json({ case: c });
+    const docs = await Document.find({ case: c._id }).select(DOC_STATUS_FIELDS).lean();
+    res.json({ case: c, analysisStatus: analysisStatus(c, docs) });
   })
 );
 
@@ -100,47 +151,54 @@ router.get(
   })
 );
 
-// ---------- Case-wide AI analyses (cached on the case) ----------
-const ANALYSES = {
-  contradictions: ai.findContradictions,
-  legal: ai.mapLegalElements,
-  brief: ai.generateBrief,
-};
-const FIELD = { contradictions: 'contradictions', legal: 'legalMapping', brief: 'brief' };
+// ---------- People named across the documents (from the extractions; no extra AI call) ----------
+router.get(
+  '/:id/people',
+  ah(async (req, res) => {
+    const c = await loadCase(req);
+    const docs = await Document.find({ case: c._id, status: 'ready' }).sort({ createdAt: 1 }).select('filename extraction').lean();
+    res.json({ people: buildPeople(docs) });
+  })
+);
 
-// One run per case and analysis type at a time; a second click would only double the bill
-const running = new Set();
-
-const readyIds = async (caseId) =>
-  (await Document.find({ case: caseId, status: 'ready' }).select('_id').lean()).map((d) => String(d._id)).sort();
+// ---------- Run a case-wide AI analysis ----------
+const readyBasis = async (caseId) =>
+  documentsBasis(await Document.find({ case: caseId, status: 'ready' }).select('updatedAt').lean());
 
 router.post(
   '/:id/analysis/:kind',
   aiLimiter,
   ah(async (req, res) => {
+    // hasOwn: "constructor" or "toString" must not resolve to Object.prototype methods
+    if (!Object.hasOwn(ANALYSES, req.params.kind)) throw new HttpError(404, 'Unknown analysis type');
     const fn = ANALYSES[req.params.kind];
-    if (!fn) throw new HttpError(404, 'Unknown analysis type');
     const c = await loadCase(req);
     const key = `${c._id}:${req.params.kind}`;
     if (running.has(key)) throw new HttpError(409, 'This analysis is already running');
 
-    running.add(key);
+    running.set(key, new Date());
     try {
       const docs = await Document.find({ case: c._id, status: 'ready' })
-        .select('filename pages pageCount extraction createdAt')
+        .select('filename pages pageCount extraction createdAt updatedAt')
         .lean();
       if (!docs.length) throw new HttpError(400, 'Upload and process at least one document first');
       if (req.params.kind === 'contradictions' && docs.length < 2)
         throw new HttpError(400, 'Contradiction analysis needs at least two documents');
 
       const caseInfo = { title: c.title, description: c.description, jurisdiction: c.jurisdiction, charges: c.charges };
+      const basis = documentsBasis(docs);
       const result = await fn({ caseInfo, corpus: buildCorpus(docs) });
-      const usedIds = docs.map((d) => String(d._id)).sort();
-      const payload = { ...result, generatedAt: new Date(), documentCount: docs.length };
+      const payload = {
+        ...result,
+        generatedAt: new Date(),
+        documentCount: docs.length,
+        documentIds: docs.map((d) => String(d._id)),
+        basis,
+      };
 
       // Only cache if the documents didn't change while Claude was working. $set on the one
       // field (not save()) so concurrent analyses of the same case don't overwrite each other.
-      const unchanged = JSON.stringify(await readyIds(c._id)) === JSON.stringify(usedIds);
+      const unchanged = (await readyBasis(c._id)) === basis;
       if (unchanged) await Case.updateOne({ _id: c._id }, { $set: { [`analysis.${FIELD[req.params.kind]}`]: payload } });
       res.json({ result: { ...payload, stale: !unchanged } });
     } finally {

@@ -6,7 +6,7 @@ import { config } from '../config.js';
 import { ah, HttpError } from '../middleware/error.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
 import { extractPages, chunkPages } from '../services/pdf.js';
-import { clearAnalyses, enqueue, isQueued } from '../services/jobs.js';
+import { clearAnalysesUsing, enqueue, isQueued } from '../services/jobs.js';
 
 const router = Router();
 
@@ -118,7 +118,7 @@ router.delete(
   ah(async (req, res) => {
     const doc = await ownedDoc(req);
     await doc.deleteOne();
-    await clearAnalyses(doc.case);
+    await clearAnalysesUsing(doc.case, doc._id);
     await Case.updateOne({ _id: doc.case }, { $set: { updatedAt: new Date() } });
     res.status(204).end();
   })

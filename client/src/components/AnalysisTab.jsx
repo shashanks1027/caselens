@@ -1,75 +1,148 @@
-import { useState } from 'react';
-import { api } from '../api.js';
+import { useEffect, useState } from 'react';
 import { Cite, Cites } from './SourceViewer.jsx';
+import Spinner, { formatElapsed } from './Spinner.jsx';
+
+export const ANALYSIS_KINDS = ['contradictions', 'legal', 'brief'];
+export const ANALYSIS_FIELD = { contradictions: 'contradictions', legal: 'legalMapping', brief: 'brief' };
+export const minDocs = (kind) => META[kind].min;
 
 const META = {
   contradictions: {
-    field: 'contradictions',
     title: 'Contradictions',
     intro: 'Finds conflicts between statements and evidence across all documents: times, places, identities, sequence of events.',
+    gives: [
+      'Each conflict with the clashing quotes side by side, linked to their pages',
+      'How serious it is, and an innocent explanation where there is one',
+      'What to check next to resolve it',
+    ],
     min: 2,
   },
   legal: {
-    field: 'legalMapping',
     title: 'Legal mapping',
     intro: 'Breaks each offence into the elements the prosecution must prove and weighs the evidence for each.',
+    gives: [
+      'Each charge split into its legal elements',
+      'For each element: supported, partly supported, unsupported or contradicted, with the evidence',
+      'Possible defences, and evidence you would expect but is missing',
+    ],
     min: 1,
   },
   brief: {
-    field: 'brief',
     title: 'Case brief',
     intro: 'A five-minute summary: parties, key facts, chronology, and the strongest points on each side.',
+    gives: [
+      'Parties and their roles, key facts and a short chronology',
+      "The prosecution's and the defence's strongest points",
+      'Open questions and suggested next steps',
+    ],
     min: 1,
   },
 };
 
-export default function AnalysisTab({ kind, caseData, readyCount, onResult }) {
-  const meta = META[kind];
-  const [fresh, setFresh] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const result = fresh || caseData.analysis?.[meta.field];
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-  async function run() {
-    setBusy(true);
-    setError('');
-    try {
-      const d = await api(`/cases/${caseData._id}/analysis/${kind}`, { method: 'POST' });
-      setFresh(d.result);
-      onResult();
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
+function Elapsed({ since }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return <span className="tabular">{formatElapsed(now - new Date(since).getTime())}</span>;
+}
+
+export default function AnalysisTab({ kind, result, state, runningSince, error, onRun, readyCount, processingCount }) {
+  const meta = META[kind];
+  const enough = readyCount >= meta.min;
+  const running = Boolean(runningSince);
+
+  const runButton = (
+    <button className="btn btn-primary" onClick={onRun} disabled={running || !enough}>
+      {running ? (
+        <>
+          <Spinner /> Analysing…
+        </>
+      ) : result ? (
+        'Run again'
+      ) : (
+        `Run ${meta.title.toLowerCase()}`
+      )}
+    </button>
+  );
+  const processingHint = processingCount > 0 && !running && (
+    <p className="muted small">
+      {plural(processingCount, 'document')} still processing won't be included. You can wait, or run it again later.
+    </p>
+  );
+
+  // Nothing yet: explain what this produces instead of showing an empty page
+  if (!result && !running) {
+    return (
+      <section className="card intro-card">
+        <h2>{meta.title}</h2>
+        <p className="muted">{meta.intro}</p>
+        <h3 className="small-heading">You'll get</h3>
+        <ul className="gives">
+          {meta.gives.map((g) => (
+            <li key={g}>{g}</li>
+          ))}
+        </ul>
+        {error && <p className="error" role="alert">{error}</p>}
+        {enough ? (
+          <>
+            <div className="intro-run">
+              {runButton}
+              <span className="muted small">Usually takes 1–3 minutes. You can keep using the other tabs.</span>
+            </div>
+            {processingHint}
+          </>
+        ) : (
+          <p className="notice">
+            {meta.min === 2 ? 'Needs at least two processed documents.' : 'Upload a document on the Documents tab first.'}
+          </p>
+        )}
+      </section>
+    );
   }
 
-  const enough = readyCount >= meta.min;
   return (
     <section>
       <div className="analysis-head">
         <p className="muted">{meta.intro}</p>
-        <button className="btn btn-primary" onClick={run} disabled={busy || !enough}>
-          {busy ? 'Analysing…' : result ? 'Run again' : `Run ${meta.title.toLowerCase()}`}
-        </button>
+        {runButton}
       </div>
-      {!enough && (
-        <p className="notice">{meta.min === 2 ? 'Needs at least two processed documents.' : 'Upload and process a document first.'}</p>
+      {processingHint}
+      {running && (
+        <div className="card running-card" role="status">
+          <Spinner />
+          <div>
+            <strong>Claude is reading the whole case file</strong>
+            <p className="muted small">
+              <Elapsed since={runningSince} /> elapsed · usually 1–3 minutes. You can switch tabs; the result will appear here.
+            </p>
+          </div>
+        </div>
       )}
-      {busy && <p className="notice">Claude is reading the whole case file. This usually takes one to three minutes.</p>}
       {error && <p className="error" role="alert">{error}</p>}
       {result && (
-        <>
+        <div className={running ? 'dimmed' : undefined}>
           <p className="muted small">
-            Generated {new Date(result.generatedAt).toLocaleString()} from {result.documentCount} document{result.documentCount === 1 ? '' : 's'}
+            Generated {new Date(result.generatedAt).toLocaleString()} from {plural(result.documentCount, 'document')}
             {result.corpusMode === 'digest' && ' (using document digests: the full text was too long)'}
           </p>
-          {result.stale && <p className="notice">Documents changed while this ran, so it wasn't saved. Run it again for an up-to-date result.</p>}
+          {result.stale ? (
+            <p className="notice notice-warn">Documents changed while this ran, so it wasn't saved. Run it again for an up-to-date result.</p>
+          ) : (
+            state === 'outdated' && (
+              <p className="notice notice-warn">
+                Out of date: documents have been added or reprocessed since this was generated. Run it again to include them.
+              </p>
+            )
+          )}
           {kind === 'contradictions' && <Contradictions r={result} />}
           {kind === 'legal' && <Legal r={result} />}
           {kind === 'brief' && <Brief r={result} />}
           <p className="disclaimer">AI-generated research aid. Check every point against the source documents. Not legal advice.</p>
-        </>
+        </div>
       )}
     </section>
   );

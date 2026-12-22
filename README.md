@@ -6,9 +6,10 @@ An AI research assistant for criminal case files. Upload witness statements, pol
 - **Contradiction finder**: conflicts between statements (times, places, identities, sequence), quoted side by side
 - **Legal mapping**: each offence broken into the elements the prosecution must prove, with the evidence for and against each one
 - **Case brief**: parties, key facts, chronology, and the strongest points for prosecution and defence
+- **People**: everyone named across the documents, with their role, the files that mention them, and a link to their events on the timeline
 - **Cited Q&A**: ask questions in plain language; every answer cites the file and page it came from
 
-Every citation opens the source page with the quoted passage highlighted.
+Every citation opens the source page with the quoted passage highlighted. A fictional sample case, already processed and analysed, can be opened from the cases page to try everything without uploading files or using API credits.
 
 Built with React, Express, MongoDB and the Claude API.
 
@@ -30,7 +31,7 @@ Upload PDF/TXT ──► text per page (unpdf) ──► chunks for search
 ```
 
 - Every Claude response is validated against a schema (structured outputs), so a malformed reply never reaches the database.
-- Analyses are cached on the case and cleared automatically when documents are added, re-run or removed.
+- Analyses are cached on the case. When documents are added or reprocessed they're kept but marked out of date (the tabs show ✓ or ●, and **Update analyses** re-runs the stale ones); when a document they cite is deleted they're dropped.
 - If the full text of a case is too large for one request, the analyses fall back to the per-document extractions.
 - Refused requests fall back to another model on the server side (`CLAUDE_FALLBACKS`). Case files describe violent crime, which can trip safety classifiers.
 
@@ -98,11 +99,13 @@ All routes except `/api/auth/register`, `/api/auth/login` and `/api/health` need
 | POST | `/api/auth/register`, `/api/auth/login` | Returns `{ token, user }` |
 | GET | `/api/auth/me` | Current user |
 | GET/POST | `/api/cases` | List / create cases |
-| GET/PATCH/DELETE | `/api/cases/:id` | One case (includes cached analyses) |
+| POST | `/api/cases/sample` | Add the fictional sample case (returns the existing copy if there is one) |
+| GET/PATCH/DELETE | `/api/cases/:id` | One case, with cached analyses and `analysisStatus` (`none` / `current` / `outdated`, and `runningSince`) |
 | GET/POST | `/api/cases/:id/documents` | List / upload (`multipart/form-data`, field `files`, PDF or TXT, max 10 × 15 MB) |
 | GET/DELETE | `/api/documents/:docId` | One document with its page text / remove |
 | POST | `/api/documents/:docId/reprocess` | Run extraction again |
 | GET | `/api/cases/:id/timeline` | Merged chronology |
+| GET | `/api/cases/:id/people` | People named across the documents |
 | POST | `/api/cases/:id/analysis/:kind` | `contradictions`, `legal` or `brief` |
 | GET/POST/DELETE | `/api/cases/:id/chat` | Q&A history / ask / clear |
 

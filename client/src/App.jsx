@@ -1,13 +1,43 @@
-import { Link, Navigate, Route, Routes } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './auth.jsx';
+import { THEMES, getTheme, setTheme } from './theme.js';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
 import AuthPage from './pages/AuthPage.jsx';
 import CasesPage from './pages/CasesPage.jsx';
 import CasePage from './pages/CasePage.jsx';
 
+const THEME_LABEL = { system: 'System theme', light: 'Light', dark: 'Dark' };
+
+function ThemeSelect() {
+  const [theme, set] = useState(getTheme);
+  return (
+    <select
+      className="theme-select"
+      aria-label="Colour theme"
+      value={theme}
+      onChange={(e) => {
+        setTheme(e.target.value);
+        set(e.target.value);
+      }}
+    >
+      {THEMES.map((t) => (
+        <option key={t} value={t}>
+          {THEME_LABEL[t]}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 function Shell({ children }) {
   const { user, logout } = useAuth();
+  const location = useLocation();
   return (
     <div className="app">
+      <a href="#main" className="skip-link">
+        Skip to content
+      </a>
       <header className="topbar">
         <Link to="/" className="brand">
           <img src="/favicon.svg" alt="" width="24" height="24" />
@@ -15,12 +45,15 @@ function Shell({ children }) {
         </Link>
         <div className="topbar-right">
           <span className="muted hide-sm">{user.name}</span>
+          <ThemeSelect />
           <button className="btn btn-ghost" onClick={logout}>
             Sign out
           </button>
         </div>
       </header>
-      <main className="container">{children}</main>
+      <main id="main" tabIndex={-1} className="container">
+        <ErrorBoundary resetKey={location.pathname}>{children}</ErrorBoundary>
+      </main>
     </div>
   );
 }
