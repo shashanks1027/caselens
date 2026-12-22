@@ -57,3 +57,18 @@ test('empty pages produce no chunks', () => {
 test('page markers are 1-based', () => {
   assert.equal(withPageMarkers(['a', '']), '[Page 1]\na\n\n[Page 2]\n(no text on this page)');
 });
+
+test('textToPdf writes a real PDF: one page per input page, wrapped lines, special characters kept', async () => {
+  const { textToPdf } = await import('../src/services/textPdf.js');
+  const long = 'The witness said that the man ran towards the park and not the bus stand, which is about two hundred metres away from the tea stall.';
+  const pdf = textToPdf(['HEADING\nFirst page (with brackets) \\ and “quotes” — ₹500 café', long], { footer: (n, t) => `Page ${n} of ${t}` });
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+  const { pageCount, pages } = await extractPages(pdf, 'application/pdf', 'gen.pdf');
+  assert.equal(pageCount, 2);
+  assert.match(pages[0], /First page \(with brackets\) \\ and “quotes” — Rs 500 café/);
+  assert.match(pages[0], /Page 1 of 2/);
+  // Wrapped onto more than one line, but no words lost
+  assert.ok(pages[1].includes('\n'));
+  assert.equal(pages[1].replace(/\s+/g, ' ').replace(/ Page 2 of 2$/, ''), long);
+  assert.throws(() => textToPdf(['line\n'.repeat(80)]), /too long/);
+});

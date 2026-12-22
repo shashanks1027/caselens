@@ -4,6 +4,8 @@ import ChatMessage from '../models/ChatMessage.js';
 import { chunkPages } from '../services/pdf.js';
 import { attachSources } from '../services/claude.js';
 import { documentsBasis } from '../services/corpus.js';
+import { deleteFilesQuietly, newFileId, saveFile } from '../services/files.js';
+import { textToPdf } from '../services/textPdf.js';
 import { SAMPLE_CASE, SAMPLE_DOCUMENTS, SAMPLE_ANALYSES, SAMPLE_CHAT } from './sampleCase.js';
 
 // Gives the user their own copy of the sample case, already processed and analysed.
@@ -13,20 +15,27 @@ export async function createSampleCase(owner) {
   if (existing) return { case: existing, created: false };
 
   const c = await Case.create({ ...SAMPLE_CASE, owner, sample: true });
+  const fileIds = [];
   try {
     const docs = [];
     // One at a time so createdAt keeps the D1..D4 order that the analyses cite
     for (const d of SAMPLE_DOCUMENTS) {
+      // A real PDF of the same text, so the sample opens in the page viewer like an upload
+      const pdf = textToPdf(d.pages, { footer: (n, total) => `Fictional sample document for CaseLens  ·  ${d.filename}  ·  Page ${n} of ${total}` });
+      const fileId = newFileId();
+      await saveFile(fileId, pdf, { filename: d.filename, contentType: 'application/pdf', owner, caseId: c._id });
+      fileIds.push(fileId);
       docs.push(
         await Document.create({
           case: c._id,
           owner,
           filename: d.filename,
-          mimeType: 'text/plain',
-          size: Buffer.byteLength(d.pages.join('\f')),
+          mimeType: 'application/pdf',
+          size: pdf.length,
           pageCount: d.pages.length,
           pages: d.pages,
           chunks: chunkPages(d.pages),
+          fileId,
           status: 'ready',
           extraction: d.extraction,
         })
@@ -58,6 +67,7 @@ export async function createSampleCase(owner) {
   } catch (err) {
     // Don't leave a half-built sample behind
     await Promise.all([Document.deleteMany({ case: c._id }), ChatMessage.deleteMany({ case: c._id }), c.deleteOne()]);
+    await deleteFilesQuietly(fileIds);
     throw err;
   }
   return { case: await Case.findById(c._id), created: true };

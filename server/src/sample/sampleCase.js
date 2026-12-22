@@ -13,7 +13,7 @@ export const SAMPLE_CASE = {
 // Documents in upload order: they become D1..D4 in the analyses below
 export const SAMPLE_DOCUMENTS = [
   {
-    filename: 'fir-0012-2025.txt',
+    filename: 'fir-0012-2025.pdf',
     pages: [
       `FIRST INFORMATION REPORT
 Police Station: Sector 9, Navpur
@@ -59,7 +59,7 @@ The informant states he did not see the incident himself.`,
     },
   },
   {
-    filename: 'statement-ramesh-yadav.txt',
+    filename: 'statement-ramesh-yadav.pdf',
     pages: [
       `STATEMENT OF WITNESS
 Name: Ramesh Yadav, aged 51, tea stall owner, Sector 9 market
@@ -101,7 +101,7 @@ The street light near the medical shop was not working that night.`,
     },
   },
   {
-    filename: 'statement-sunita-joshi.txt',
+    filename: 'statement-sunita-joshi.pdf',
     pages: [
       `STATEMENT OF WITNESS
 Name: Sunita Joshi, aged 43, resident of flat 12, Sector 9 market building
@@ -134,7 +134,7 @@ A few minutes later I saw a man lying on the road near the medical shop. I calle
     },
   },
   {
-    filename: 'postmortem-deepak-arora.txt',
+    filename: 'postmortem-deepak-arora.pdf',
     pages: [
       `POST-MORTEM REPORT
 City Hospital, Navpur

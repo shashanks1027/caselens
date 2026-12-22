@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api, setUnauthorizedHandler, tokenStore } from './api.js';
+import { clearSourceCache } from './components/SourceViewer.jsx';
 
 const AuthContext = createContext(null);
 
@@ -9,6 +10,7 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(() => {
     tokenStore.set(null);
+    clearSourceCache();
     setUser(null);
   }, []);
 

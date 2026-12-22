@@ -302,6 +302,24 @@ blockquote footer { font-size: 0.82rem; color: var(--muted); }
 .drawer-head, .drawer-foot { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.8rem 1rem; border-bottom: 1px solid var(--border); }
 .drawer-foot { border-bottom: 0; border-top: 1px solid var(--border); }
 .page-text { flex: 1; overflow-y: auto; padding: 1rem; white-space: pre-wrap; font-family: ui-serif, Georgia, 'Times New Roman', serif; font-size: 0.98rem; line-height: 1.65; }
+.drawer-wide { width: min(860px, 100%); }
+.drawer-title { min-width: 0; overflow-wrap: anywhere; }
+.drawer-tools { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; padding: 0.5rem 1rem; border-bottom: 1px solid var(--border); }
+.drawer-tools > :last-child { margin-left: auto; }
+.drawer-note { margin: 0.75rem 1rem 0; }
+.segmented { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.segmented button { font: inherit; font-size: 0.85rem; padding: 0.25rem 0.75rem; border: 0; background: transparent; color: var(--text); cursor: pointer; }
+.segmented button + button { border-left: 1px solid var(--border); }
+.segmented button[aria-pressed='true'] { background: var(--primary); color: var(--primary-text); font-weight: 600; }
+.segmented button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.zoom { display: inline-flex; align-items: center; gap: 0.1rem; }
+.zoom-level { min-width: 3.6rem; font-variant-numeric: tabular-nums; }
+/* The PDF page sits on a neutral "desk"; pages are white whatever the theme, like paper */
+.pdf-scroll { flex: 1; overflow: auto; padding: 1rem; background: light-dark(#e9ecf1, #15181d); }
+.pdf-stage { position: relative; margin: 0 auto; min-height: 240px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 25%); }
+.pdf-canvas canvas { display: block; }
+.pdf-mark { position: absolute; background: rgb(250 204 21 / 38%); border-bottom: 2px solid rgb(202 138 4 / 85%); border-radius: 2px; mix-blend-mode: multiply; pointer-events: none; }
+.pdf-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 0.5rem; color: #555; background: rgb(255 255 255 / 70%); font-size: 0.9rem; }
 
 @media (max-width: 760px) {
   .auth-wrap { grid-template-columns: 1fr; gap: 1.5rem; min-height: auto; }

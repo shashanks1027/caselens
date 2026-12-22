@@ -9,7 +9,7 @@ An AI research assistant for criminal case files. Upload witness statements, pol
 - **People**: everyone named across the documents, with their role, the files that mention them, and a link to their events on the timeline
 - **Cited Q&A**: ask questions in plain language; every answer cites the file and page it came from
 
-Every citation opens the source page with the quoted passage highlighted. A fictional sample case, already processed and analysed, can be opened from the cases page to try everything without uploading files or using API credits.
+Every citation opens the original PDF page (rendered with pdf.js) with the quoted passage highlighted on it; a text view of the same page is one click away. A fictional sample case, already processed and analysed, can be opened from the cases page to try everything without uploading files or using API credits.
 
 Built with React, Express, MongoDB and the Claude API.
 
@@ -31,6 +31,7 @@ Upload PDF/TXT ──► text per page (unpdf) ──► chunks for search
 ```
 
 - Every Claude response is validated against a schema (structured outputs), so a malformed reply never reaches the database.
+- Uploaded PDFs are kept in MongoDB GridFS (`originals` bucket), so no separate file storage is needed. They're deleted with their document or case. Documents uploaded before originals were kept, and TXT files, open in the text view.
 - Analyses are cached on the case. When documents are added or reprocessed they're kept but marked out of date (the tabs show ✓ or ●, and **Update analyses** re-runs the stale ones); when a document they cite is deleted they're dropped.
 - If the full text of a case is too large for one request, the analyses fall back to the per-document extractions.
 - Refused requests fall back to another model on the server side (`CLAUDE_FALLBACKS`). Case files describe violent crime, which can trip safety classifiers.
@@ -64,7 +65,7 @@ This starts the API on http://localhost:4000 and the web app on http://localhost
 npm test
 ```
 
-- Unit tests cover PDF parsing and chunking, search ranking, timeline and corpus building, and how Claude responses and errors are handled.
+- Unit tests cover PDF parsing and chunking, quote matching for the PDF viewer, search ranking, timeline and corpus building, and how Claude responses and errors are handled.
 - End-to-end API tests run against an in-memory MongoDB with a fake Claude client, so they need no API key and cost nothing. The first run downloads a MongoDB test binary (about 100 MB).
 
 ## Deploying
@@ -103,6 +104,7 @@ All routes except `/api/auth/register`, `/api/auth/login` and `/api/health` need
 | GET/PATCH/DELETE | `/api/cases/:id` | One case, with cached analyses and `analysisStatus` (`none` / `current` / `outdated`, and `runningSince`) |
 | GET/POST | `/api/cases/:id/documents` | List / upload (`multipart/form-data`, field `files`, PDF or TXT, max 10 × 15 MB) |
 | GET/DELETE | `/api/documents/:docId` | One document with its page text / remove |
+| GET | `/api/documents/:docId/file` | The original PDF (404 for TXT files and older uploads) |
 | POST | `/api/documents/:docId/reprocess` | Run extraction again |
 | GET | `/api/cases/:id/timeline` | Merged chronology |
 | GET | `/api/cases/:id/people` | People named across the documents |

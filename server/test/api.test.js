@@ -7,6 +7,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createApp } from '../src/app.js';
 import * as ai from '../src/services/claude.js';
 import { whenIdle } from '../src/services/jobs.js';
+import { fileInfo } from '../src/services/files.js';
 import { fakeClaude, ok, taskText } from './helpers/fakeClaude.js';
 import { makePdf } from './helpers/pdf.js';
 
@@ -270,6 +271,63 @@ test('reprocessing a document runs extraction again', async () => {
   assert.equal(fake.calls.length, 2);
 });
 
+// ---------------------------------------------------------------- original files
+
+const binary = (res, cb) => {
+  const chunks = [];
+  res.on('data', (c) => chunks.push(c));
+  res.on('end', () => cb(null, Buffer.concat(chunks)));
+};
+
+test('uploaded PDFs are kept and can be downloaded by their owner only', async () => {
+  const { auth } = await signUp();
+  const c = await newCase(auth);
+  const pdf = makePdf(['Statement of A.\n2024-03-05 at 21:00 I saw the accused.']);
+  const res = await request(app).post(`/api/cases/${c._id}/documents`).set(auth).attach('files', pdf, 'statement.pdf').attach('files', Buffer.from(WITNESS_B), 'b.txt');
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  await whenIdle();
+  const [pdfDoc, txtDoc] = res.body.documents;
+  assert.ok(pdfDoc.fileId);
+  assert.equal(txtDoc.fileId, null);
+
+  const file = await request(app).get(`/api/documents/${pdfDoc._id}/file`).set(auth).buffer(true).parse(binary);
+  assert.equal(file.status, 200);
+  assert.equal(file.headers['content-type'], 'application/pdf');
+  assert.match(file.headers['content-disposition'], /^attachment; filename="statement.pdf"/);
+  assert.match(file.headers['content-security-policy'], /sandbox/);
+  assert.ok(file.body.equals(pdf), 'bytes come back unchanged');
+
+  assert.equal((await request(app).get(`/api/documents/${txtDoc._id}/file`).set(auth)).status, 404);
+  const other = await signUp('bo@example.com');
+  assert.equal((await request(app).get(`/api/documents/${pdfDoc._id}/file`).set(other.auth)).status, 404);
+});
+
+test('non-ASCII filenames download with a safe header', async () => {
+  const { auth } = await signUp();
+  const c = await newCase(auth);
+  const res = await request(app).post(`/api/cases/${c._id}/documents`).set(auth).attach('files', makePdf(['x']), 'बयान "1".pdf');
+  await whenIdle();
+  const file = await request(app).get(`/api/documents/${res.body.documents[0]._id}/file`).set(auth);
+  assert.equal(file.status, 200);
+  assert.match(file.headers['content-disposition'], /filename="____ _1_\.pdf"; filename\*=UTF-8''%E0%A4%AC/);
+});
+
+test('deleting a document or its case deletes the stored file', async () => {
+  const { auth } = await signUp();
+  const c = await newCase(auth);
+  const up = await request(app).post(`/api/cases/${c._id}/documents`).set(auth).attach('files', makePdf(['one']), 'one.pdf').attach('files', makePdf(['two']), 'two.pdf');
+  await whenIdle();
+  const [one, two] = up.body.documents;
+  assert.ok(await fileInfo(new mongoose.Types.ObjectId(one.fileId)));
+
+  await request(app).delete(`/api/documents/${one._id}`).set(auth);
+  assert.equal(await fileInfo(new mongoose.Types.ObjectId(one.fileId)), null);
+  assert.ok(await fileInfo(new mongoose.Types.ObjectId(two.fileId)));
+
+  await request(app).delete(`/api/cases/${c._id}`).set(auth);
+  assert.equal(await fileInfo(new mongoose.Types.ObjectId(two.fileId)), null);
+});
+
 // ---------------------------------------------------------------- analyses
 
 test('analyses run on ready documents, link citations, and cache', async () => {
@@ -403,7 +461,7 @@ test('people are merged across documents with their roles and event counts', asy
   const deepak = people.find((p) => p.name === 'Deepak Arora');
   assert.deepEqual(deepak.roles, ['victim']);
   // Sunita Joshi's statement never names him, so 3 of the 4 documents
-  assert.deepEqual(deepak.documents.map((d) => d.filename), ['fir-0012-2025.txt', 'statement-ramesh-yadav.txt', 'postmortem-deepak-arora.txt']);
+  assert.deepEqual(deepak.documents.map((d) => d.filename), ['fir-0012-2025.pdf', 'statement-ramesh-yadav.pdf', 'postmortem-deepak-arora.pdf']);
   assert.ok(deepak.eventCount >= 4);
   // "SI Kavita Rane" appears once, with the title kept
   assert.equal(people.filter((p) => /Kavita Rane/.test(p.name)).length, 1);
@@ -428,11 +486,14 @@ test('the sample case is created once per user, fully analysed, with working cit
 
   const { documents } = (await request(app).get(`/api/cases/${id}/documents`).set(auth)).body;
   assert.equal(documents.length, 4);
-  assert.ok(documents.every((d) => d.status === 'ready'));
+  assert.ok(documents.every((d) => d.status === 'ready' && d.fileId));
+  const file = await request(app).get(`/api/documents/${documents[0]._id}/file`).set(auth).buffer(true).parse(binary);
+  assert.equal(file.status, 200);
+  assert.equal(file.body.subarray(0, 5).toString(), '%PDF-');
   const ids = new Set(documents.map((d) => d._id));
   const statement = res.body.case.analysis.contradictions.contradictions[0].statements[0];
   assert.ok(ids.has(statement.documentId));
-  assert.equal(statement.filename, 'statement-ramesh-yadav.txt');
+  assert.equal(statement.filename, 'statement-ramesh-yadav.pdf');
 
   const timeline = (await request(app).get(`/api/cases/${id}/timeline`).set(auth)).body.events;
   assert.ok(timeline.length >= 10);

@@ -10,6 +10,7 @@ import { analysisState, buildCorpus, buildPeople, buildTimeline, documentsBasis 
 import { topChunks } from '../services/retrieval.js';
 import * as ai from '../services/claude.js';
 import { createSampleCase } from '../sample/createSample.js';
+import { deleteFilesQuietly } from '../services/files.js';
 
 const router = Router();
 
@@ -136,7 +137,9 @@ router.delete(
   '/:id',
   ah(async (req, res) => {
     const c = await loadCase(req);
+    const files = (await Document.find({ case: c._id }).select('fileId').lean()).map((d) => d.fileId);
     await Promise.all([Document.deleteMany({ case: c._id }), ChatMessage.deleteMany({ case: c._id }), c.deleteOne()]);
+    await deleteFilesQuietly(files);
     res.status(204).end();
   })
 );

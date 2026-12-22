@@ -22,6 +22,9 @@ const documentSchema = new mongoose.Schema(
     chunks: { type: [chunkSchema], default: [] },
     status: { type: String, enum: ['processing', 'ready', 'failed'], default: 'processing', index: true },
     error: { type: String },
+    // The original PDF in GridFS (services/files.js), for the page viewer. Null for text files
+    // and for documents uploaded before originals were kept.
+    fileId: { type: mongoose.Schema.Types.ObjectId, default: null },
     // Structured facts Claude pulled out of the document (see services/claude.js ExtractionSchema)
     extraction: { type: mongoose.Schema.Types.Mixed, default: null },
   },
