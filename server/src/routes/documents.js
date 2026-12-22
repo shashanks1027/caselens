@@ -2,15 +2,18 @@ import { Router } from 'express';
 import multer from 'multer';
 import Case from '../models/Case.js';
 import Document from '../models/Document.js';
+import { config } from '../config.js';
 import { ah, HttpError } from '../middleware/error.js';
-import { extractPages, chunkPages, withPageMarkers } from '../services/pdf.js';
-import { extractDocument } from '../services/claude.js';
+import { aiLimiter } from '../middleware/rateLimit.js';
+import { extractPages, chunkPages } from '../services/pdf.js';
+import { clearAnalysesUsing, enqueue, isQueued } from '../services/jobs.js';
 
 const router = Router();
 
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024, files: 10 },
+  defParamCharset: 'utf8', // keep non-ASCII filenames intact
   fileFilter: (req, file, cb) => {
     const ok = ['application/pdf', 'text/plain'].includes(file.mimetype) || /\.(pdf|txt)$/i.test(file.originalname);
     cb(ok ? null : new HttpError(400, `Unsupported file type: ${file.originalname} (PDF or TXT only)`), ok);
@@ -31,64 +34,47 @@ async function ownedDoc(req) {
   return d;
 }
 
-// Runs the AI extraction in the background; the client polls the document status.
-async function processDocument(docId) {
-  const doc = await Document.findById(docId);
-  if (!doc) return;
-  try {
-    if (!doc.pages.join('').trim()) {
-      throw new Error('No selectable text found. Scanned PDFs need OCR before upload.');
-    }
-    doc.extraction = await extractDocument({ filename: doc.filename, pagedText: withPageMarkers(doc.pages) });
-    doc.status = 'ready';
-    doc.error = undefined;
-  } catch (err) {
-    doc.status = 'failed';
-    doc.error = err.message;
-  }
-  await doc.save();
-  // Case-wide analyses are now stale
-  await Case.updateOne(
-    { _id: doc.case },
-    { $set: { 'analysis.contradictions': null, 'analysis.legalMapping': null, 'analysis.brief': null } }
-  );
-}
-
 // Upload one or more documents to a case
 router.post(
   '/cases/:id/documents',
+  aiLimiter,
   upload.array('files', 10),
   ah(async (req, res) => {
     const c = await ownedCase(req, req.params.id);
     if (!req.files?.length) throw new HttpError(400, 'No files uploaded (form field name: "files")');
 
-    const created = [];
+    // Parse every file before saving any, so one bad file doesn't leave the others half-created
+    const parsed = [];
     for (const f of req.files) {
-      let parsed;
+      let result;
       try {
-        parsed = await extractPages(f.buffer, f.mimetype, f.originalname);
+        result = await extractPages(f.buffer, f.mimetype, f.originalname);
       } catch {
-        throw new HttpError(400, `Could not read ${f.originalname}. Is it a valid PDF?`);
+        throw new HttpError(400, `Could not read ${f.originalname}. Is it a valid PDF or text file?`);
       }
-      const doc = await Document.create({
+      const chars = result.pages.reduce((n, p) => n + p.length, 0);
+      if (chars > config.MAX_DOC_CHARS) {
+        throw new HttpError(413, `${f.originalname} has too much text to analyse in one go. Split it into smaller files.`);
+      }
+      parsed.push({ f, ...result });
+    }
+
+    const created = await Document.insertMany(
+      parsed.map(({ f, pageCount, pages }) => ({
         case: c._id,
         owner: req.userId,
         filename: f.originalname,
         mimeType: f.mimetype,
         size: f.size,
-        pageCount: parsed.pageCount,
-        pages: parsed.pages,
-        chunks: chunkPages(parsed.pages),
-      });
-      created.push(doc);
-    }
-    c.updatedAt = new Date();
-    await c.save();
+        pageCount,
+        pages,
+        chunks: chunkPages(pages),
+      }))
+    );
+    await Case.updateOne({ _id: c._id }, { $set: { updatedAt: new Date() } });
 
-    // Fire-and-forget processing, one doc after another to stay within API rate limits
-    (async () => {
-      for (const d of created) await processDocument(d._id);
-    })();
+    // Extraction runs in the background, one document at a time; the client polls status
+    created.forEach((d) => enqueue(d._id));
 
     const docs = await Document.find({ _id: { $in: created.map((d) => d._id) } }).select(LIST_FIELDS);
     res.status(201).json({ documents: docs });
@@ -107,20 +93,22 @@ router.get(
 router.get(
   '/documents/:docId',
   ah(async (req, res) => {
-    const doc = await ownedDoc(req);
-    const { chunks, ...rest } = doc.toObject();
-    res.json({ document: rest });
+    const doc = await Document.findOne({ _id: req.params.docId, owner: req.userId }).select('-chunks');
+    if (!doc) throw new HttpError(404, 'Document not found');
+    res.json({ document: doc });
   })
 );
 
 router.post(
   '/documents/:docId/reprocess',
+  aiLimiter,
   ah(async (req, res) => {
     const doc = await ownedDoc(req);
+    if (isQueued(doc._id)) throw new HttpError(409, 'This document is already being processed');
     doc.status = 'processing';
     doc.error = undefined;
     await doc.save();
-    processDocument(doc._id);
+    enqueue(doc._id);
     res.json({ document: { _id: doc._id, status: doc.status } });
   })
 );
@@ -130,10 +118,8 @@ router.delete(
   ah(async (req, res) => {
     const doc = await ownedDoc(req);
     await doc.deleteOne();
-    await Case.updateOne(
-      { _id: doc.case },
-      { $set: { 'analysis.contradictions': null, 'analysis.legalMapping': null, 'analysis.brief': null } }
-    );
+    await clearAnalysesUsing(doc.case, doc._id);
+    await Case.updateOne({ _id: doc.case }, { $set: { updatedAt: new Date() } });
     res.status(204).end();
   })
 );

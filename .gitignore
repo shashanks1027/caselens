@@ -1,0 +1,11 @@
+node_modules/
+client/dist/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+coverage/
+# Never commit real case material
+uploads/
+case-files/
