@@ -16,7 +16,15 @@ export function createApp() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1); // behind Render/Heroku-style proxies, so rate limits see the real IP
 
-  app.use(helmet());
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        // pdf.js decodes some scanned-page image formats with WebAssembly. This allows compiling
+        // WebAssembly only; JavaScript eval stays blocked.
+        directives: { 'script-src': ["'self'", "'wasm-unsafe-eval'"] },
+      },
+    })
+  );
   app.use(cors({ origin: config.CLIENT_ORIGIN.split(',').map((s) => s.trim()) }));
   app.use(express.json({ limit: '1mb' }));
 

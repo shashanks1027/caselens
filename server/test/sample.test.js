@@ -46,3 +46,15 @@ test('the chat answer only uses citation numbers it defines', () => {
   const used = [...SAMPLE_CHAT.answer.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1]));
   assert.deepEqual([...new Set(used)].sort(), SAMPLE_CHAT.citations.map((c) => c.n));
 });
+
+test('the sample PDFs contain every cited quote on the cited page, as the viewer will search them', async () => {
+  const { textToPdf } = await import('../src/services/textPdf.js');
+  const { extractPages } = await import('../src/services/pdf.js');
+  const pdfPages = [];
+  for (const d of SAMPLE_DOCUMENTS) pdfPages.push((await extractPages(textToPdf(d.pages), 'application/pdf', d.filename)).pages);
+  for (const c of citations([SAMPLE_ANALYSES, SAMPLE_CHAT.citations])) {
+    const quote = c.quote ?? c.excerpt;
+    const page = pdfPages[Number(c.doc.slice(1)) - 1][c.page - 1];
+    assert.ok(norm(page).includes(norm(quote)), `"${quote}" is not in the PDF text of ${c.doc} p.${c.page}`);
+  }
+});

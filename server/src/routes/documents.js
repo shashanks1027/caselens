@@ -5,8 +5,9 @@ import Document from '../models/Document.js';
 import { config } from '../config.js';
 import { ah, HttpError } from '../middleware/error.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
-import { extractPages, chunkPages } from '../services/pdf.js';
+import { extractPages, chunkPages, isPdf } from '../services/pdf.js';
 import { clearAnalysesUsing, enqueue, isQueued } from '../services/jobs.js';
+import { deleteFilesQuietly, fileInfo, newFileId, openFile, saveFile } from '../services/files.js';
 
 const router = Router();
 
@@ -59,18 +60,33 @@ router.post(
       parsed.push({ f, ...result });
     }
 
-    const created = await Document.insertMany(
-      parsed.map(({ f, pageCount, pages }) => ({
-        case: c._id,
-        owner: req.userId,
-        filename: f.originalname,
-        mimeType: f.mimetype,
-        size: f.size,
-        pageCount,
-        pages,
-        chunks: chunkPages(pages),
-      }))
-    );
+    // Keep the original PDFs for the page viewer. Saved before the records, and removed again
+    // if anything fails, so there's never a document pointing at a missing file.
+    for (const p of parsed) p.fileId = isPdf(p.f.mimetype, p.f.originalname) ? newFileId() : null;
+    const saved = [];
+    let created;
+    try {
+      for (const p of parsed.filter((x) => x.fileId)) {
+        await saveFile(p.fileId, p.f.buffer, { filename: p.f.originalname, contentType: 'application/pdf', owner: req.userId, caseId: c._id });
+        saved.push(p.fileId);
+      }
+      created = await Document.insertMany(
+        parsed.map(({ f, pageCount, pages, fileId }) => ({
+          case: c._id,
+          owner: req.userId,
+          filename: f.originalname,
+          mimeType: f.mimetype,
+          size: f.size,
+          pageCount,
+          pages,
+          chunks: chunkPages(pages),
+          fileId,
+        }))
+      );
+    } catch (err) {
+      await deleteFilesQuietly(saved);
+      throw err;
+    }
     await Case.updateOne({ _id: c._id }, { $set: { updatedAt: new Date() } });
 
     // Extraction runs in the background, one document at a time; the client polls status
@@ -99,6 +115,30 @@ router.get(
   })
 );
 
+// The original PDF. Sent as a download with a sandboxing CSP, so even if it were opened
+// directly it couldn't run anything in this site's origin; the viewer renders it with pdf.js.
+router.get(
+  '/documents/:docId/file',
+  ah(async (req, res) => {
+    const doc = await Document.findOne({ _id: req.params.docId, owner: req.userId }).select('filename fileId').lean();
+    if (!doc) throw new HttpError(404, 'Document not found');
+    const info = doc.fileId && (await fileInfo(doc.fileId));
+    if (!info) throw new HttpError(404, 'The original file is not stored for this document');
+
+    const ascii = doc.filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Length': String(info.length),
+      'Content-Disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(doc.filename)}`,
+      'Content-Security-Policy': "sandbox; default-src 'none'",
+      'Cache-Control': 'private, max-age=3600',
+    });
+    const stream = openFile(doc.fileId);
+    stream.once('error', (err) => (res.headersSent ? res.destroy(err) : res.status(500).json({ error: { message: 'Could not read the stored file' } })));
+    stream.pipe(res);
+  })
+);
+
 router.post(
   '/documents/:docId/reprocess',
   aiLimiter,
@@ -118,6 +158,7 @@ router.delete(
   ah(async (req, res) => {
     const doc = await ownedDoc(req);
     await doc.deleteOne();
+    await deleteFilesQuietly([doc.fileId]);
     await clearAnalysesUsing(doc.case, doc._id);
     await Case.updateOne({ _id: doc.case }, { $set: { updatedAt: new Date() } });
     res.status(204).end();

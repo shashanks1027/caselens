@@ -35,7 +35,7 @@ function splitTextIntoPages(text) {
   return pages.length ? pages : [''];
 }
 
-function isPdf(mimetype, filename) {
+export function isPdf(mimetype, filename) {
   return mimetype === 'application/pdf' || /\.pdf$/i.test(filename);
 }
 

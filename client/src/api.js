@@ -47,3 +47,20 @@ export async function api(path, { method = 'GET', body, form } = {}) {
   }
   return data;
 }
+
+// Binary download (e.g. an original PDF) with the same auth and error handling as api()
+export async function apiBlob(path) {
+  const token = tokenStore.get();
+  let res;
+  try {
+    res = await fetch(`/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  } catch {
+    throw new ApiError(0, 'Could not reach the server. Check your connection.');
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && token) onUnauthorized();
+    throw new ApiError(res.status, data?.error?.message || `Request failed (${res.status})`);
+  }
+  return res.blob();
+}

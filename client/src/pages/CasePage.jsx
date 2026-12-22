@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
 import CaseForm from '../components/CaseForm.jsx';
@@ -11,6 +11,8 @@ import Menu from '../components/Menu.jsx';
 import Spinner from '../components/Spinner.jsx';
 import ErrorBoundary from '../components/ErrorBoundary.jsx';
 import { SourceProvider } from '../components/SourceViewer.jsx';
+import { ReviewContext } from '../components/Review.jsx';
+import { reviewKey } from '../lib/reviews.js';
 
 const TABS = [
   { id: 'documents', label: 'Documents' },
@@ -40,6 +42,7 @@ export default function CasePage() {
   const [runErrors, setRunErrors] = useState({});
   // A result that wasn't saved because documents changed mid-run: shown, flagged as stale
   const [unsaved, setUnsaved] = useState({});
+  const [reviews, setReviews] = useState([]);
   const tabsRef = useRef(null);
 
   const select = (tabId, extra = {}) => setParams({ tab: tabId, ...extra }, { replace: true });
@@ -60,6 +63,45 @@ export default function CasePage() {
     [id]
   );
   const refreshDocs = useCallback(() => api(`/cases/${id}/documents`).then((d) => setDocs(d.documents)), [id]);
+  const refreshReviews = useCallback(() => api(`/cases/${id}/reviews`).then((d) => setReviews(d.reviews)), [id]);
+
+  // Reviews move to the new items, or stop matching, whenever an analysis is replaced or dropped
+  const generated = ANALYSIS_KINDS.map((k) => c?.analysis?.[ANALYSIS_FIELD[k]]?.generatedAt ?? '').join();
+  const hasCase = Boolean(c);
+  useEffect(() => {
+    if (hasCase) refreshReviews().catch(() => {});
+  }, [generated, hasCase, refreshReviews]);
+
+  const reviewValue = useMemo(() => {
+    const same = (kind, itemId) => (r) => r.kind === kind && r.itemId === itemId;
+    return {
+      list: reviews,
+      byKey: new Map(reviews.filter((r) => r.current).map((r) => [reviewKey(r.kind, r.itemId), r])),
+      async save(kind, itemId, patch) {
+        // Show the change at once; on failure, reload what the server has
+        setReviews((list) => {
+          const old = list.find(same(kind, itemId));
+          const next = { kind, itemId, status: null, note: '', current: true, ...old, ...patch };
+          const rest = list.filter((r) => !same(kind, itemId)(r));
+          return next.status || next.note ? [next, ...rest] : rest;
+        });
+        try {
+          const d = await api(`/cases/${id}/reviews/${kind}/${itemId}`, { method: 'PUT', body: patch });
+          setReviews((list) => {
+            const rest = list.filter((r) => !same(kind, itemId)(r));
+            return d.review ? [d.review, ...rest] : rest;
+          });
+        } catch (e) {
+          refreshReviews().catch(() => {});
+          throw e;
+        }
+      },
+      async remove(kind, itemId) {
+        await api(`/cases/${id}/reviews/${kind}/${itemId}`, { method: 'DELETE' });
+        setReviews((list) => list.filter((r) => !same(kind, itemId)(r)));
+      },
+    };
+  }, [reviews, id, refreshReviews]);
 
   useEffect(() => {
     Promise.all([refreshCase(), refreshDocs()]).catch((e) => setError(e.message));
@@ -157,6 +199,7 @@ export default function CasePage() {
 
   return (
     <SourceProvider>
+    <ReviewContext.Provider value={reviewValue}>
       {editing ? (
         <div className="card">
           <h2>Edit case</h2>
@@ -269,6 +312,7 @@ export default function CasePage() {
         {tab === 'chat' && <ChatTab caseId={id} readyCount={ready.length} />}
         </ErrorBoundary>
       </div>
+    </ReviewContext.Provider>
     </SourceProvider>
   );
 }
