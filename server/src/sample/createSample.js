@@ -6,6 +6,7 @@ import { attachSources } from '../services/claude.js';
 import { documentsBasis } from '../services/corpus.js';
 import { deleteFilesQuietly, newFileId, saveFile } from '../services/files.js';
 import { textToPdf } from '../services/textPdf.js';
+import { assignItemIds } from '../services/reviews.js';
 import { SAMPLE_CASE, SAMPLE_DOCUMENTS, SAMPLE_ANALYSES, SAMPLE_CHAT } from './sampleCase.js';
 
 // Gives the user their own copy of the sample case, already processed and analysed.
@@ -53,7 +54,10 @@ export async function createSampleCase(owner) {
       basis: documentsBasis(docs),
     };
     const analysis = {};
-    for (const [field, result] of Object.entries(SAMPLE_ANALYSES)) analysis[field] = { ...attachSources(result, corpus), ...meta };
+    const KIND = { contradictions: 'contradictions', legalMapping: 'legal', brief: 'brief' };
+    for (const [field, result] of Object.entries(SAMPLE_ANALYSES)) {
+      analysis[field] = assignItemIds(KIND[field], { ...attachSources(result, corpus), ...meta });
+    }
     await Case.updateOne({ _id: c._id }, { $set: { analysis } });
 
     const { citations } = attachSources({ citations: SAMPLE_CHAT.citations }, corpus);

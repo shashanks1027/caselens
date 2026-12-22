@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import { Cite, Cites } from './SourceViewer.jsx';
 import Spinner, { formatElapsed } from './Spinner.jsx';
+import { EarlierReviews, ReviewContext, ReviewControls, ReviewScope, ReviewSummary, useFiltering, useReviewClass, useVisible } from './Review.jsx';
+import { itemsOf, matchesFilter, reviewKey } from '../lib/reviews.js';
 
 export const ANALYSIS_KINDS = ['contradictions', 'legal', 'brief'];
 export const ANALYSIS_FIELD = { contradictions: 'contradictions', legal: 'legalMapping', brief: 'brief' };
@@ -54,6 +56,26 @@ export default function AnalysisTab({ kind, result, state, runningSince, error, 
   const meta = META[kind];
   const enough = readyCount >= meta.min;
   const running = Boolean(runningSince);
+  const reviews = useContext(ReviewContext);
+  const [filter, setFilterState] = useState('all');
+  // Items reviewed since the filter was picked: they stay in view until it changes
+  const [touched, setTouched] = useState(() => new Set());
+  const setFilter = (f) => {
+    setFilterState(f);
+    setTouched(new Set());
+  };
+  const scope = useMemo(
+    () => ({
+      kind,
+      filter,
+      // An unsaved (stale) result has nothing to attach reviews to
+      enabled: Boolean(result && !result.stale),
+      touched,
+      touch: (id) => setTouched((t) => (t.has(id) ? t : new Set(t).add(id))),
+    }),
+    [kind, filter, result, touched]
+  );
+  const shown = reviews && result ? itemsOf(kind, result).filter((x) => isShown(x.id, scope, reviews)).length : 0;
 
   const runButton = (
     <button className="btn btn-primary" onClick={onRun} disabled={running || !enough}>
@@ -138,9 +160,13 @@ export default function AnalysisTab({ kind, result, state, runningSince, error, 
               </p>
             )
           )}
-          {kind === 'contradictions' && <Contradictions r={result} />}
-          {kind === 'legal' && <Legal r={result} />}
-          {kind === 'brief' && <Brief r={result} />}
+          <ReviewScope.Provider value={scope}>
+            {scope.enabled && <ReviewSummary kind={kind} result={result} filter={filter} onFilter={setFilter} shown={shown} />}
+            {kind === 'contradictions' && <Contradictions r={result} />}
+            {kind === 'legal' && <Legal r={result} />}
+            {kind === 'brief' && <Brief r={result} />}
+            {scope.enabled && <EarlierReviews kind={kind} />}
+          </ReviewScope.Provider>
           <p className="disclaimer">AI-generated research aid. Check every point against the source documents. Not legal advice.</p>
         </div>
       )}
@@ -149,76 +175,71 @@ export default function AnalysisTab({ kind, result, state, runningSince, error, 
 }
 
 function Contradictions({ r }) {
+  const filtering = useFiltering();
   return (
     <>
-      <p className="lead-sm">{r.summary}</p>
+      {!filtering && <p className="lead-sm">{r.summary}</p>}
       {r.contradictions.length === 0 && <p className="muted">No material contradictions found.</p>}
       {r.contradictions.map((c, i) => (
-        <article key={i} className="card finding">
-          <header>
-            <span className={`badge sev-${c.severity}`}>{c.severity}</span>
-            <span className="muted small">{c.category}</span>
-            <h3>{c.title}</h3>
-          </header>
-          <p>{c.explanation}</p>
-          <div className="versus">
-            {c.statements.map((s, j) => (
-              <blockquote key={j}>
-                <p>“{s.quote}”</p>
-                <footer>
-                  {s.speaker} · <Cite c={s} />
-                </footer>
-              </blockquote>
-            ))}
-          </div>
-          {c.possibleReconciliation && (
-            <p className="small"><strong>Possible explanation:</strong> {c.possibleReconciliation}</p>
-          )}
-          <p className="small"><strong>Follow up:</strong> {c.followUp}</p>
-        </article>
+        <Contradiction key={c.id ?? i} c={c} />
       ))}
     </>
+  );
+}
+
+function Contradiction({ c }) {
+  const visible = useVisible(c.id);
+  const reviewClass = useReviewClass(c.id);
+  if (!visible) return null;
+  return (
+    <article className={`card finding ${reviewClass}`}>
+      <header>
+        <span className={`badge sev-${c.severity}`}>{c.severity}</span>
+        <span className="muted small">{c.category}</span>
+        <h3>{c.title}</h3>
+      </header>
+      <p>{c.explanation}</p>
+      <div className="versus">
+        {c.statements.map((s, j) => (
+          <blockquote key={j}>
+            <p>“{s.quote}”</p>
+            <footer>
+              {s.speaker} · <Cite c={s} />
+            </footer>
+          </blockquote>
+        ))}
+      </div>
+      {c.possibleReconciliation && (
+        <p className="small"><strong>Possible explanation:</strong> {c.possibleReconciliation}</p>
+      )}
+      <p className="small"><strong>Follow up:</strong> {c.followUp}</p>
+      <ReviewControls id={c.id} label={c.title} />
+    </article>
   );
 }
 
 const STATUS_CLASS = { supported: 'ok', 'partially supported': 'partial', unsupported: 'missing', contradicted: 'bad' };
 
 function Legal({ r }) {
+  const filtering = useFiltering();
   return (
     <>
-      <p className="small"><strong>Jurisdiction:</strong> {r.jurisdictionAssumed}</p>
+      {!filtering && <p className="small"><strong>Jurisdiction:</strong> {r.jurisdictionAssumed}</p>}
       {r.offences.map((o, i) => (
-        <article key={i} className="card">
-          <h3>{o.offence}</h3>
-          <p className="muted small">{o.basis}</p>
-          <div className="elements">
-            {o.elements.map((e, j) => (
-              <div key={j} className="element">
-                <div className="element-head">
-                  <span className={`status status-${STATUS_CLASS[e.status] || 'missing'}`}>{e.status}</span>
-                  <strong>{e.element}</strong>
-                </div>
-                <p className="small">{e.analysis}</p>
-                <Cites list={e.evidence} />
-              </div>
-            ))}
-          </div>
-          <p><strong>Assessment:</strong> {o.assessment}</p>
-        </article>
+        <Offence key={i} o={o} />
       ))}
       {r.defences?.length > 0 && (
-        <article className="card">
-          <h3>Possible defences</h3>
+        <Group title="Possible defences" list={r.defences}>
           {r.defences.map((d, i) => (
-            <div key={i} className="element">
+            <Element key={d.id ?? i} id={d.id} label={d.defence}>
               <strong>{d.defence}</strong>
               <p className="small">{d.analysis}</p>
               <Cites list={d.evidence} />
-            </div>
+            </Element>
           ))}
-        </article>
+        </Group>
       )}
-      {r.evidentiaryGaps?.length > 0 && (
+      {!filtering && r.evidentiaryGaps?.length > 0 && (
         <article className="card">
           <h3>Evidence you'd expect but is missing</h3>
           <ul>{r.evidentiaryGaps.map((g, i) => <li key={i}>{g}</li>)}</ul>
@@ -228,16 +249,90 @@ function Legal({ r }) {
   );
 }
 
+// A card that disappears when a filter leaves none of its items
+function Group({ title, list, children }) {
+  if (!useAnyVisible(list)) return null;
+  return (
+    <article className="card">
+      <h3>{title}</h3>
+      {children}
+    </article>
+  );
+}
+
+function Offence({ o }) {
+  const filtering = useFiltering();
+  if (!useAnyVisible(o.elements)) return null;
+  return (
+    <article className="card">
+      <h3>{o.offence}</h3>
+      <p className="muted small">{o.basis}</p>
+      <div className="elements">
+        {o.elements.map((e, j) => (
+          <Element key={e.id ?? j} id={e.id} label={`${o.offence}: ${e.element}`}>
+            <div className="element-head">
+              <span className={`status status-${STATUS_CLASS[e.status] || 'missing'}`}>{e.status}</span>
+              <strong>{e.element}</strong>
+            </div>
+            <p className="small">{e.analysis}</p>
+            <Cites list={e.evidence} />
+          </Element>
+        ))}
+      </div>
+      {!filtering && <p><strong>Assessment:</strong> {o.assessment}</p>}
+    </article>
+  );
+}
+
+function Element({ id, label, children }) {
+  const visible = useVisible(id);
+  const reviewClass = useReviewClass(id);
+  if (!visible) return null;
+  return (
+    <div className={`element ${reviewClass}`}>
+      {children}
+      <ReviewControls id={id} label={label} />
+    </div>
+  );
+}
+
+function Point({ id, label, children }) {
+  const visible = useVisible(id);
+  const reviewClass = useReviewClass(id);
+  if (!visible) return null;
+  return (
+    <li className={reviewClass}>
+      <div className="point-row">
+        <div className="point-text">{children}</div>
+        <ReviewControls id={id} label={label} compact />
+      </div>
+    </li>
+  );
+}
+
+// Does a filter leave any of these items showing? (Same rule as useVisible, for a whole list)
+function useAnyVisible(list) {
+  const scope = useContext(ReviewScope);
+  const reviews = useContext(ReviewContext);
+  if (!list?.length) return false;
+  if (!scope || scope.filter === 'all') return true;
+  return list.some((p) => isShown(p.id, scope, reviews));
+}
+
+const isShown = (id, scope, reviews) =>
+  scope.touched.has(id) || matchesFilter(reviews?.byKey.get(reviewKey(scope.kind, id))?.status, scope.filter);
+
 function Points({ title, list }) {
-  if (!list?.length) return null;
+  const any = useAnyVisible(list);
+  if (!any) return null;
   return (
     <>
       <h3>{title}</h3>
       <ul className="points">
         {list.map((p, i) => (
-          <li key={i}>
+          <Point key={p.id ?? i} id={p.id} label={p.point}>
             {p.point} <Cites list={p.citations} />
-          </li>
+          </Point>
         ))}
       </ul>
     </>
@@ -245,11 +340,17 @@ function Points({ title, list }) {
 }
 
 function Brief({ r }) {
+  const filtering = useFiltering();
+  const anyChronology = useAnyVisible(r.chronology);
   return (
     <article className="card brief">
-      <h2>{r.caption}</h2>
-      <p>{r.overview}</p>
-      {r.parties?.length > 0 && (
+      {!filtering && (
+        <>
+          <h2>{r.caption}</h2>
+          <p>{r.overview}</p>
+        </>
+      )}
+      {!filtering && r.parties?.length > 0 && (
         <>
           <h3>Parties</h3>
           <table className="table">
@@ -266,14 +367,14 @@ function Brief({ r }) {
         </>
       )}
       <Points title="Key facts" list={r.keyFacts} />
-      {r.chronology?.length > 0 && (
+      {anyChronology && (
         <>
           <h3>Chronology</h3>
           <ul className="points">
             {r.chronology.map((c, i) => (
-              <li key={i}>
+              <Point key={c.id ?? i} id={c.id} label={`${c.date} — ${c.event}`}>
                 <strong>{c.date}</strong> — {c.event} <Cites list={c.citations} />
-              </li>
+              </Point>
             ))}
           </ul>
         </>
@@ -282,13 +383,13 @@ function Brief({ r }) {
         <div><Points title="Prosecution's strongest points" list={r.prosecutionPoints} /></div>
         <div><Points title="Defence's strongest points" list={r.defencePoints} /></div>
       </div>
-      {r.openQuestions?.length > 0 && (
+      {!filtering && r.openQuestions?.length > 0 && (
         <>
           <h3>Open questions</h3>
           <ul>{r.openQuestions.map((q, i) => <li key={i}>{q}</li>)}</ul>
         </>
       )}
-      {r.nextSteps?.length > 0 && (
+      {!filtering && r.nextSteps?.length > 0 && (
         <>
           <h3>Next steps</h3>
           <ol>{r.nextSteps.map((q, i) => <li key={i}>{q}</li>)}</ol>

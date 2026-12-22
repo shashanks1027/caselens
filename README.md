@@ -9,7 +9,7 @@ An AI research assistant for criminal case files. Upload witness statements, pol
 - **People**: everyone named across the documents, with their role, the files that mention them, and a link to their events on the timeline
 - **Cited Q&A**: ask questions in plain language; every answer cites the file and page it came from
 
-Every citation opens the original PDF page (rendered with pdf.js) with the quoted passage highlighted on it; a text view of the same page is one click away. On screens 1,100 px and wider the page opens in a resizable pane beside the case, so you can click from citation to citation and check each one; on smaller screens it opens over the case. A fictional sample case, already processed and analysed, can be opened from the cases page to try everything without uploading files or using API credits.
+Every citation opens the original PDF page (rendered with pdf.js) with the quoted passage highlighted on it; a text view of the same page is one click away. On screens 1,100 px and wider the page opens in a resizable pane beside the case, so you can click from citation to citation and check each one; on smaller screens it opens over the case. Each contradiction, legal element, defence and brief point can be marked **verified**, **disputed** or **dismissed**, with a note. Each analysis shows how much of it has been reviewed and can be filtered to what's left. Printouts show the marks and notes and leave dismissed items out. A fictional sample case, already processed and analysed, can be opened from the cases page to try everything without uploading files or using API credits.
 
 Built with React, Express, MongoDB and the Claude API.
 
@@ -33,6 +33,7 @@ Upload PDF/TXT ──► text per page (unpdf) ──► chunks for search
 - Every Claude response is validated against a schema (structured outputs), so a malformed reply never reaches the database.
 - Uploaded PDFs are kept in MongoDB GridFS (`originals` bucket), so no separate file storage is needed. They're deleted with their document or case. Documents uploaded before originals were kept, and TXT files, open in the text view.
 - Analyses are cached on the case. When documents are added or reprocessed they're kept but marked out of date (the tabs show ✓ or ●, and **Update analyses** re-runs the stale ones); when a document they cite is deleted they're dropped.
+- Reviews are stored separately from analyses and keyed by a stable id on each item. When an analysis is re-run, each new item is matched against the old ones and against the reviews' own copies (same section, plus the same headline or the same quoted evidence), so a reworded or reordered finding keeps its review. A review whose finding is no longer there is kept and listed under the analysis, and it comes back if a later run finds the same item again.
 - If the full text of a case is too large for one request, the analyses fall back to the per-document extractions.
 - Refused requests fall back to another model on the server side (`CLAUDE_FALLBACKS`). Case files describe violent crime, which can trip safety classifiers.
 
@@ -109,6 +110,8 @@ All routes except `/api/auth/register`, `/api/auth/login` and `/api/health` need
 | GET | `/api/cases/:id/timeline` | Merged chronology |
 | GET | `/api/cases/:id/people` | People named across the documents |
 | POST | `/api/cases/:id/analysis/:kind` | `contradictions`, `legal` or `brief` |
+| GET | `/api/cases/:id/reviews` | Reviews of analysis items; `current: false` if the item isn't in the latest run |
+| PUT/DELETE | `/api/cases/:id/reviews/:kind/:itemId` | Set `{ status, note }` (`status`: `verified`, `disputed`, `dismissed` or `null`; either field can be sent alone; clearing both removes the review) / remove |
 | GET/POST/DELETE | `/api/cases/:id/chat` | Q&A history / ask / clear |
 
 ## Privacy and limits

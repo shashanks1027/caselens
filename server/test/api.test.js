@@ -8,11 +8,16 @@ import { createApp } from '../src/app.js';
 import * as ai from '../src/services/claude.js';
 import { whenIdle } from '../src/services/jobs.js';
 import { fileInfo } from '../src/services/files.js';
+import { reviewItems } from '../src/services/reviews.js';
+import Case from '../src/models/Case.js';
+import Review from '../src/models/Review.js';
 import { fakeClaude, ok, taskText } from './helpers/fakeClaude.js';
 import { makePdf } from './helpers/pdf.js';
 
 let mongo, app, fake;
 let delayAnalysis = 0;
+// When set, the fake returns this as the contradictions result
+let nextContradictions = null;
 
 // Fake Claude: derives an extraction from "YYYY-MM-DD at HH:MM description" lines in the document
 function respond(params) {
@@ -35,6 +40,7 @@ function respond(params) {
   }
   const cite = { doc: 'D2', page: 1, quote: 'q' };
   if (/genuine contradiction/.test(t)) {
+    if (nextContradictions) return ok(nextContradictions);
     return new Promise((resolve) =>
       setTimeout(
         () =>
@@ -509,4 +515,138 @@ test('the sample case is created once per user, fully analysed, with working cit
   const theirs = await request(app).post('/api/cases/sample').set(other.auth);
   assert.equal(theirs.status, 201);
   assert.notEqual(theirs.body.case._id, id);
+});
+
+// ---------------------------------------------------------------- reviews
+
+const FIELDS = { contradictions: 'contradictions', legal: 'legalMapping', brief: 'brief' };
+const itemsOf = (caseDoc, kind) => reviewItems(kind, caseDoc.analysis[FIELDS[kind]]);
+
+test('every analysis item has an id; reviews save, update, list and clear', async () => {
+  const { auth } = await signUp();
+  const { case: c } = (await request(app).post('/api/cases/sample').set(auth)).body;
+  const caseDoc = (await request(app).get(`/api/cases/${c._id}`).set(auth)).body.case;
+  for (const kind of Object.keys(FIELDS)) {
+    const ids = itemsOf(caseDoc, kind).map((x) => x.item.id);
+    assert.ok(ids.length > 0 && ids.every(Boolean), `${kind} items all have ids`);
+    assert.equal(new Set(ids).size, ids.length, `${kind} ids are unique`);
+  }
+  const item = itemsOf(caseDoc, 'contradictions')[0];
+  const url = `/api/cases/${c._id}/reviews/contradictions/${item.item.id}`;
+
+  let res = await request(app).put(url).set(auth).send({ status: 'verified', note: '  Checked against p.1  ' });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.review.status, 'verified');
+  assert.equal(res.body.review.note, 'Checked against p.1');
+  assert.equal(res.body.review.label, item.label);
+  assert.equal(res.body.review.current, true);
+
+  // Changing only the note keeps the status, and the reverse
+  res = await request(app).put(url).set(auth).send({ note: 'Second look: agree' });
+  assert.equal(res.body.review.status, 'verified');
+  res = await request(app).put(url).set(auth).send({ status: 'disputed' });
+  assert.equal(res.body.review.note, 'Second look: agree');
+
+  const list = (await request(app).get(`/api/cases/${c._id}/reviews`).set(auth)).body.reviews;
+  assert.equal(list.length, 1);
+  assert.deepEqual([list[0].kind, list[0].itemId, list[0].status, list[0].current], ['contradictions', item.item.id, 'disputed', true]);
+
+  // Clearing both removes it
+  res = await request(app).put(url).set(auth).send({ status: null, note: '' });
+  assert.equal(res.body.review, null);
+  assert.equal((await request(app).get(`/api/cases/${c._id}/reviews`).set(auth)).body.reviews.length, 0);
+
+  // Bad input and other people's cases
+  assert.equal((await request(app).put(url).set(auth).send({ status: 'maybe' })).status, 400);
+  assert.equal((await request(app).put(url).set(auth).send({})).status, 400);
+  assert.equal((await request(app).put(url).set(auth).send({ note: 'x'.repeat(2001) })).status, 400);
+  assert.equal((await request(app).put(`/api/cases/${c._id}/reviews/contradictions/nope`).set(auth).send({ status: 'verified' })).status, 404);
+  assert.equal((await request(app).put(`/api/cases/${c._id}/reviews/constructor/${item.item.id}`).set(auth).send({ status: 'verified' })).status, 404);
+  const other = await signUp('rev-other@example.com');
+  assert.equal((await request(app).put(url).set(other.auth).send({ status: 'verified' })).status, 404);
+  assert.equal((await request(app).get(`/api/cases/${c._id}/reviews`).set(other.auth)).status, 404);
+});
+
+test('reviews follow their item when the analysis is re-run, and come back if it returns', async () => {
+  const { auth } = await signUp();
+  const c = await newCase(auth);
+  await uploadAndProcess(auth, c._id, [['a.txt', WITNESS_A], ['b.txt', WITNESS_B]]);
+  const run = async () => (await request(app).post(`/api/cases/${c._id}/analysis/contradictions`).set(auth)).body.result;
+  const reviews = async () => (await request(app).get(`/api/cases/${c._id}/reviews`).set(auth)).body.reviews;
+  const contradiction = (title, quotes) => ({
+    title,
+    category: 'timeline',
+    severity: 'high',
+    explanation: 'e',
+    statements: quotes.map((quote, i) => ({ doc: `D${i + 1}`, page: 1, speaker: 'S', quote })),
+    possibleReconciliation: null,
+    followUp: 'f',
+  });
+
+  try {
+    const first = await run();
+    const timeId = first.contradictions[0].id;
+    await request(app).put(`/api/cases/${c._id}/reviews/contradictions/${timeId}`).set(auth).send({ status: 'disputed', note: 'CCTV says 10 pm' });
+
+    // Re-run: the same conflict, worded differently and listed second, plus a new one
+    nextContradictions = {
+      summary: 's',
+      contradictions: [contradiction('Colour of the jacket', ['red jacket', 'dark blue jacket']), contradiction('Timing of the incident: 9 pm vs 11 pm', ['nine', 'eleven'])],
+    };
+    const second = await run();
+    assert.equal(second.contradictions[1].id, timeId, 'the reworded item keeps its id');
+    assert.notEqual(second.contradictions[0].id, timeId);
+    let list = await reviews();
+    assert.deepEqual([list[0].itemId, list[0].current, list[0].note], [timeId, true, 'CCTV says 10 pm']);
+
+    // Re-run without it: the review is kept but no longer current
+    nextContradictions = { summary: 's', contradictions: [contradiction('Colour of the jacket', ['red jacket', 'dark blue jacket'])] };
+    const third = await run();
+    assert.equal(third.contradictions[0].id, second.contradictions[0].id);
+    list = await reviews();
+    assert.equal(list[0].current, false);
+    assert.equal(list[0].label, 'Time of the incident');
+    assert.equal((await request(app).put(`/api/cases/${c._id}/reviews/contradictions/${timeId}`).set(auth).send({ status: 'verified' })).status, 404);
+
+    // It comes back in a later run: matched through the review's own copy of the item
+    nextContradictions = { summary: 's', contradictions: [contradiction('Time of the incident (9 pm or 11 pm)', ['nine', 'eleven'])] };
+    const fourth = await run();
+    assert.equal(fourth.contradictions[0].id, timeId);
+    assert.equal((await reviews())[0].current, true);
+
+    // An item is never given the id of a different one it doesn't match
+    nextContradictions = { summary: 's', contradictions: [contradiction('Weapon recovered', ['a knife was found'])] };
+    const fifth = await run();
+    assert.notEqual(fifth.contradictions[0].id, timeId);
+    await request(app).delete(`/api/cases/${c._id}/reviews/contradictions/${timeId}`).set(auth).expect(204);
+    assert.equal((await reviews()).length, 0);
+  } finally {
+    nextContradictions = null;
+  }
+});
+
+test('analyses saved before reviews existed get stable ids on first load', async () => {
+  const { auth } = await signUp();
+  const c = await newCase(auth);
+  const legacy = { summary: 's', contradictions: [{ title: 'Old item', category: 'other', severity: 'low', explanation: 'e', statements: [], possibleReconciliation: null, followUp: 'f' }], generatedAt: new Date(), documentCount: 2 };
+  await Case.updateOne({ _id: c._id }, { $set: { 'analysis.contradictions': legacy } });
+
+  const [a, b] = await Promise.all([request(app).get(`/api/cases/${c._id}`).set(auth), request(app).get(`/api/cases/${c._id}/reviews`).set(auth)]);
+  assert.equal(b.status, 200);
+  const id = a.body.case.analysis.contradictions.contradictions[0].id;
+  assert.ok(id);
+  const stored = await Case.findById(c._id).lean();
+  assert.equal(stored.analysis.contradictions.contradictions[0].id, id, 'saved, and the parallel request agreed');
+  assert.equal((await request(app).put(`/api/cases/${c._id}/reviews/contradictions/${id}`).set(auth).send({ status: 'dismissed' })).status, 200);
+});
+
+test('deleting a case deletes its reviews', async () => {
+  const { auth } = await signUp();
+  const { case: c } = (await request(app).post('/api/cases/sample').set(auth)).body;
+  const caseDoc = (await request(app).get(`/api/cases/${c._id}`).set(auth)).body.case;
+  const id = itemsOf(caseDoc, 'brief')[0].item.id;
+  await request(app).put(`/api/cases/${c._id}/reviews/brief/${id}`).set(auth).send({ status: 'verified' }).expect(200);
+  assert.equal(await Review.countDocuments({ case: c._id }), 1);
+  await request(app).delete(`/api/cases/${c._id}`).set(auth).expect(204);
+  assert.equal(await Review.countDocuments({ case: c._id }), 0);
 });

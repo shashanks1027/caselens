@@ -3,6 +3,7 @@ import { z } from 'zod';
 import Case from '../models/Case.js';
 import Document from '../models/Document.js';
 import ChatMessage from '../models/ChatMessage.js';
+import Review from '../models/Review.js';
 import { validate } from '../middleware/validate.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
 import { ah, HttpError } from '../middleware/error.js';
@@ -11,6 +12,7 @@ import { topChunks } from '../services/retrieval.js';
 import * as ai from '../services/claude.js';
 import { createSampleCase } from '../sample/createSample.js';
 import { deleteFilesQuietly } from '../services/files.js';
+import { assignItemIds, findItem, hasAllIds, knownItems } from '../services/reviews.js';
 
 const router = Router();
 
@@ -49,6 +51,19 @@ const ANALYSES = {
   brief: ai.generateBrief,
 };
 const FIELD = { contradictions: 'contradictions', legal: 'legalMapping', brief: 'brief' };
+
+// Every reviewable item in a saved analysis needs an id. Analyses saved before reviews existed
+// get theirs here, once. The ids are derived from the content, so two requests doing this at the
+// same time agree, and the conditional update never overwrites a newer run.
+async function ensureItemIds(c) {
+  for (const [kind, field] of Object.entries(FIELD)) {
+    const saved = c.analysis?.[field];
+    if (!saved || hasAllIds(kind, saved)) continue;
+    const withIds = assignItemIds(kind, structuredClone(saved));
+    await Case.updateOne({ _id: c._id, [`analysis.${field}.generatedAt`]: saved.generatedAt }, { $set: { [`analysis.${field}`]: withIds } });
+    c.set(`analysis.${field}`, withIds);
+  }
+}
 
 // Analyses in progress, "caseId:kind" -> start time. One run per case and type at a time;
 // a second click would only double the bill.
@@ -117,6 +132,7 @@ router.get(
   '/:id',
   ah(async (req, res) => {
     const c = await loadCase(req);
+    await ensureItemIds(c);
     const docs = await Document.find({ case: c._id }).select(DOC_STATUS_FIELDS).lean();
     res.json({ case: c, analysisStatus: analysisStatus(c, docs) });
   })
@@ -138,7 +154,12 @@ router.delete(
   ah(async (req, res) => {
     const c = await loadCase(req);
     const files = (await Document.find({ case: c._id }).select('fileId').lean()).map((d) => d.fileId);
-    await Promise.all([Document.deleteMany({ case: c._id }), ChatMessage.deleteMany({ case: c._id }), c.deleteOne()]);
+    await Promise.all([
+      Document.deleteMany({ case: c._id }),
+      ChatMessage.deleteMany({ case: c._id }),
+      Review.deleteMany({ case: c._id }),
+      c.deleteOne(),
+    ]);
     await deleteFilesQuietly(files);
     res.status(204).end();
   })
@@ -191,6 +212,10 @@ router.post(
       const caseInfo = { title: c.title, description: c.description, jurisdiction: c.jurisdiction, charges: c.charges };
       const basis = documentsBasis(docs);
       const result = await fn({ caseInfo, corpus: buildCorpus(docs) });
+      // Items that match the previous run, or an existing review, keep their id, so reviews
+      // follow them to the new result
+      const reviews = await Review.find({ case: c._id, kind: req.params.kind }).select('itemId section label quotes').lean();
+      assignItemIds(req.params.kind, result, knownItems(req.params.kind, c.analysis?.[FIELD[req.params.kind]], reviews));
       const payload = {
         ...result,
         generatedAt: new Date(),
@@ -207,6 +232,87 @@ router.post(
     } finally {
       running.delete(key);
     }
+  })
+);
+
+// ---------- Reviews: verified / disputed / dismissed, with a note, per analysis item ----------
+const reviewBody = z
+  .object({
+    status: z.enum(['verified', 'disputed', 'dismissed']).nullable(),
+    note: z.string().trim().max(2000, 'Keep notes under 2,000 characters'),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, 'Nothing to update');
+
+const reviewJson = (r, current) => ({
+  kind: r.kind,
+  itemId: r.itemId,
+  status: r.status,
+  note: r.note,
+  section: r.section,
+  label: r.label,
+  updatedAt: r.updatedAt,
+  // false: the analysis was re-run (or dropped) and nothing in it matches this review any more
+  current,
+});
+
+function reviewTarget(req) {
+  const { kind, itemId } = req.params;
+  if (!Object.hasOwn(FIELD, kind)) throw new HttpError(404, 'Unknown analysis type');
+  if (!/^[\w-]{1,40}$/.test(itemId)) throw new HttpError(404, 'Item not found');
+  return { kind, itemId };
+}
+
+router.get(
+  '/:id/reviews',
+  ah(async (req, res) => {
+    const c = await loadCase(req);
+    await ensureItemIds(c);
+    const reviews = await Review.find({ case: c._id }).sort({ updatedAt: -1 }).lean();
+    res.json({ reviews: reviews.map((r) => reviewJson(r, Boolean(findItem(r.kind, c.analysis?.[FIELD[r.kind]], r.itemId)))) });
+  })
+);
+
+router.put(
+  '/:id/reviews/:kind/:itemId',
+  validate(reviewBody),
+  ah(async (req, res) => {
+    const { kind, itemId } = reviewTarget(req);
+    const c = await loadCase(req);
+    await ensureItemIds(c);
+    const found = findItem(kind, c.analysis?.[FIELD[kind]], itemId);
+    if (!found) throw new HttpError(404, 'This item is no longer in the analysis');
+
+    const where = { case: c._id, kind, itemId };
+    const existing = await Review.findOne(where).lean();
+    const status = 'status' in req.body ? req.body.status : (existing?.status ?? null);
+    const note = 'note' in req.body ? req.body.note : (existing?.note ?? '');
+    // Cleared both: nothing left to keep
+    if (!status && !note) {
+      await Review.deleteOne(where);
+      return res.json({ review: null });
+    }
+    const update = { $set: { owner: req.userId, status, note, section: found.section, label: found.label.slice(0, 600), quotes: found.quotes.slice(0, 10) } };
+    const upsert = () => Review.findOneAndUpdate(where, update, { upsert: true, returnDocument: 'after', runValidators: true }).lean();
+    let review;
+    try {
+      review = await upsert();
+    } catch (err) {
+      // Two saves of a new review at once: the other one created it, so update that
+      if (err.code !== 11000) throw err;
+      review = await upsert();
+    }
+    res.json({ review: reviewJson(review, true) });
+  })
+);
+
+router.delete(
+  '/:id/reviews/:kind/:itemId',
+  ah(async (req, res) => {
+    const { kind, itemId } = reviewTarget(req);
+    const c = await loadCase(req);
+    await Review.deleteOne({ case: c._id, kind, itemId });
+    res.status(204).end();
   })
 );
 
