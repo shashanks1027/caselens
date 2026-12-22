@@ -1,6 +1,7 @@
 import Case from '../models/Case.js';
 import Document from '../models/Document.js';
 import { extractDocument } from './claude.js';
+import { checkQuotes } from './citations.js';
 import { withPageMarkers } from './pdf.js';
 
 // In-process queue that runs document extraction one document at a time (keeps within
@@ -67,6 +68,7 @@ export async function processDocument(docId) {
       throw new Error('No selectable text found. Scanned PDFs need OCR before upload.');
     }
     const extraction = await extractDocument({ filename: doc.filename, pagedText: withPageMarkers(doc.pages) });
+    checkQuotes(extraction, [doc], { document: doc });
     update = { $set: { status: 'ready', extraction }, $unset: { error: 1 } };
   } catch (err) {
     update = { $set: { status: 'failed', error: err.message } };

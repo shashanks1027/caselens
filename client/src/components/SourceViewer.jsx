@@ -2,7 +2,9 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { api } from '../api.js';
 import { closeAllPdfs, downloadOriginal } from '../lib/pdf.js';
 import { findQuote } from '../lib/quote.js';
+import { QUOTE_STATUS, describeQuote, quoteStatus } from '../lib/citations.js';
 import PdfPage from './PdfPage.jsx';
+import { QuoteNotice } from './QuoteCheck.jsx';
 
 const SourceContext = createContext({ open: () => {}, active: null });
 export const useOpenSource = () => useContext(SourceContext).open;
@@ -81,7 +83,9 @@ export function SourceProvider({ children }) {
     (t) => {
       openerRef.current = document.activeElement;
       setTarget({ ...t, viaKeyboard: lastInput === 'keyboard' });
-      if (wide) setAnnouncement(`Showing ${t.filename || 'the source'}, page ${t.page || 1}, in the source pane`);
+      const s = quoteStatus(t);
+      const note = s && s !== 'found' ? `. ${QUOTE_STATUS[s].label}` : '';
+      if (wide) setAnnouncement(`Showing ${t.filename || 'the source'}, page ${t.page || 1}, in the source pane${note}`);
     },
     [wide]
   );
@@ -196,6 +200,18 @@ function readView() {
   }
 }
 
+// Text with the given character ranges marked
+function withMarks(text, ranges) {
+  const out = [];
+  let at = 0;
+  ranges.forEach((r, i) => {
+    out.push(text.slice(at, r.start), <mark key={i}>{text.slice(r.start, r.end)}</mark>);
+    at = r.end;
+  });
+  out.push(text.slice(at));
+  return out;
+}
+
 function TextPage({ text, quote, page }) {
   const ref = useRef(null);
   const match = quote ? findQuote([text], quote) : null;
@@ -207,11 +223,7 @@ function TextPage({ text, quote, page }) {
       {!text ? (
         <span className="muted">No text on this page.</span>
       ) : match ? (
-        <>
-          {text.slice(0, match[0].start)}
-          <mark>{text.slice(match[0].start, match[0].end)}</mark>
-          {text.slice(match[0].end)}
-        </>
+        withMarks(text, match)
       ) : (
         text
       )}
@@ -220,6 +232,7 @@ function TextPage({ text, quote, page }) {
 }
 
 function SourcePanel({ target, onClose, docked, dock, panelRef, opener }) {
+  const { open } = useContext(SourceContext);
   const docId = target.documentId;
   // The docked pane stays open while the person clicks from citation to citation, so state that
   // belongs to one citation or one document is stored with what it belongs to, and ignored as
@@ -320,6 +333,8 @@ function SourcePanel({ target, onClose, docked, dock, panelRef, opener }) {
   );
 
   const total = doc?.pageCount || doc?.pages?.length || 0;
+  // A citation can name a page the document doesn't have
+  const noSuchPage = total > 0 && page > total;
   const hasFile = Boolean(doc?.fileId);
   const showPdf = hasFile && view === 'page' && !pdfError;
 
@@ -396,7 +411,13 @@ function SourcePanel({ target, onClose, docked, dock, panelRef, opener }) {
             {pdfError}. Showing the extracted text instead.
           </p>
         )}
-        {showPdf && quote && found === false && (
+        {page === target.page && (
+          <QuoteNotice
+            target={target}
+            onOpenCited={() => open({ documentId: target.cited.documentId, page: target.cited.page, filename: target.cited.filename })}
+          />
+        )}
+        {showPdf && quote && found === false && quoteStatus(target) !== 'missing' && (
           <p className="notice drawer-note" role="status">
             {findQuote([doc?.pages?.[page - 1] ?? ''], quote) ? (
               <>
@@ -411,7 +432,13 @@ function SourcePanel({ target, onClose, docked, dock, panelRef, opener }) {
           </p>
         )}
         {!doc && !error && <p className="muted drawer-note">Loading…</p>}
+        {noSuchPage && (
+          <p className="notice notice-warn drawer-note" role="status">
+            There&apos;s no page {page}: this document has {total === 1 ? '1 page' : `${total} pages`}.
+          </p>
+        )}
         {doc &&
+          !noSuchPage &&
           (showPdf ? (
             <PdfPage key={doc._id} documentId={doc._id} filename={doc.filename} pageNumber={page} quote={quote} zoom={zoom} onFound={onFound} onError={onPdfError} />
           ) : (
@@ -446,15 +473,27 @@ export function Cite({ c, label }) {
   }
   const quote = c.quote || c.excerpt || '';
   const showing = active?.documentId === c.documentId && active.page === c.page && (active.quote || '') === quote;
+  // What the server's check of the quote found
+  const status = quoteStatus(c);
+  const info = status && QUOTE_STATUS[status];
+  const classes = ['cite', info && info.tone !== 'ok' && `cite-${info.tone}`, showing && 'cite-active'].filter(Boolean).join(' ');
   return (
     <button
       type="button"
-      className={showing ? 'cite cite-active' : 'cite'}
+      className={classes}
       aria-current={showing ? 'true' : undefined}
-      title={quote}
-      onClick={() => open({ documentId: c.documentId, page: c.page, quote: c.quote || c.excerpt, filename: c.filename })}
+      title={[quote && `“${quote}”`, describeQuote(c)].filter(Boolean).join('\n')}
+      onClick={() =>
+        open({ documentId: c.documentId, page: c.page, quote: c.quote || c.excerpt, filename: c.filename, check: c.check, cited: c.cited, match: c.match })
+      }
     >
+      {info && (
+        <span className="cite-mark" aria-hidden="true">
+          {info.icon}
+        </span>
+      )}
       {label ?? `${c.filename} p.${c.page}`}
+      {info && <span className="sr-only"> ({info.label})</span>}
     </button>
   );
 }

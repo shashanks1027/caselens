@@ -57,6 +57,7 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 .error { color: var(--danger); }
 .notice { background: var(--info-bg); padding: 0.6rem 0.9rem; border-radius: var(--radius); font-size: 0.9rem; }
 .notice-warn { background: var(--warn-bg); color: var(--text); }
+.notice-bad { background: var(--bad-bg); color: var(--text); }
 .disclaimer { font-size: 0.8rem; color: var(--muted); border-top: 1px solid var(--border); padding-top: 0.75rem; margin-top: 1.5rem; }
 .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .center-screen { display: grid; place-items: center; min-height: 100vh; }
@@ -217,6 +218,20 @@ label { display: flex; flex-direction: column; gap: 0.3rem; font-weight: 600; fo
 .cite:hover { text-decoration: underline; }
 .cite-dead { color: var(--muted); background: var(--surface-2); cursor: default; }
 .cites { display: inline-flex; flex-wrap: wrap; gap: 0.2rem; }
+/* What the automatic quote check found: a small mark in the chip; problems tint the whole chip */
+.cite-mark { display: inline-block; margin-right: 0.25rem; font-weight: 800; color: var(--ok); }
+.cite-warn { color: var(--warn); background: var(--warn-bg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 45%, transparent); }
+.cite-bad { color: var(--danger); background: var(--bad-bg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 45%, transparent); }
+.cite-warn .cite-mark { color: var(--warn); }
+.cite-bad .cite-mark { color: var(--danger); }
+.cite-active .cite-mark { color: inherit; }
+.quote-mark { display: inline-block; min-width: 1.1em; text-align: center; font-weight: 800; }
+.quote-mark.tone-ok { color: var(--ok); }
+.quote-mark.tone-warn { color: var(--warn); }
+.quote-mark.tone-bad { color: var(--danger); }
+.quote-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem; margin: 0 0 1rem; font-size: 0.88rem; color: var(--muted); }
+.quote-summary > span { white-space: nowrap; }
+@media (max-width: 600px) { .quote-summary > span { white-space: normal; } }
 
 /* Timeline */
 .toolbar { display: flex; gap: 1rem; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; }
@@ -271,6 +286,8 @@ blockquote footer { font-size: 0.82rem; color: var(--muted); }
 .status-bad { background: var(--bad-bg); color: var(--danger); }
 .points li, .brief li { margin-bottom: 0.45rem; }
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+.two-col:has(> :empty) { grid-template-columns: 1fr; }
+.two-col > :empty { display: none; }
 .table { width: 100%; border-collapse: collapse; margin-bottom: 1rem; }
 .table td { padding: 0.4rem 0.5rem; border-bottom: 1px solid var(--border); vertical-align: top; }
 
@@ -363,6 +380,7 @@ blockquote footer { font-size: 0.82rem; color: var(--muted); }
 .filter-chip { font: inherit; font-size: 0.82rem; padding: 0.2rem 0.65rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); cursor: pointer; }
 .filter-chip:disabled { opacity: 0.45; cursor: default; }
 .filter-chip[aria-pressed='true'] { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
+.filter-chip-warn:not([aria-pressed='true']) { border-color: var(--warn); color: var(--warn); }
 .filter-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .filter-count { font-variant-numeric: tabular-nums; opacity: 0.75; margin-left: 0.15rem; }
 .review-empty { flex-basis: 100%; margin: 0; }

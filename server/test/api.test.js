@@ -36,7 +36,9 @@ function respond(params) {
       source: filename,
       page: pageAt(m.index),
     }));
-    return ok({ documentType: 'Witness statement', title: filename, documentDate: null, author: null, summary: `Summary of ${filename}`, people: [], events, statements: [], evidence: [] });
+    // One statement quoting the document's first line, cited on the wrong page
+    const statements = [{ speaker: 'S', claim: 'c', quote: /\[Page 1\]\n([^\n]+)/.exec(doc)?.[1] ?? 'x', page: 2 }];
+    return ok({ documentType: 'Witness statement', title: filename, documentDate: null, author: null, summary: `Summary of ${filename}`, people: [], events, statements, evidence: [] });
   }
   const cite = { doc: 'D2', page: 1, quote: 'q' };
   if (/genuine contradiction/.test(t)) {
@@ -649,4 +651,84 @@ test('deleting a case deletes its reviews', async () => {
   assert.equal(await Review.countDocuments({ case: c._id }), 1);
   await request(app).delete(`/api/cases/${c._id}`).set(auth).expect(204);
   assert.equal(await Review.countDocuments({ case: c._id }), 0);
+});
+
+// ---------------------------------------------------------------- quote checks
+
+test('quotes in an analysis are checked against the documents, and misplaced ones pointed at the right place', async () => {
+  const { auth } = await signUp();
+  const c = await newCase(auth);
+  const [a, b] = await uploadAndProcess(auth, c._id, [['a.txt', WITNESS_A], ['b.txt', WITNESS_B]]);
+  const statement = (doc, quote) => ({ doc, page: 1, speaker: 'S', quote });
+  nextContradictions = {
+    summary: 's',
+    contradictions: [
+      {
+        title: 'Checks',
+        category: 'other',
+        severity: 'low',
+        explanation: 'e',
+        statements: [
+          statement('D1', 'I saw the accused at the station'),
+          statement('D1', 'The accused bought a knife'),
+          statement('D2', 'Statement of B. I heard loud shouting'),
+          statement('D1', 'the knife was never found'),
+        ],
+        possibleReconciliation: null,
+        followUp: 'f',
+      },
+    ],
+  };
+  try {
+    const res = await request(app).post(`/api/cases/${c._id}/analysis/contradictions`).set(auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const [found, elsewhere, close, missing] = res.body.result.contradictions[0].statements;
+    assert.deepEqual([found.check, found.cited], ['exact', undefined]);
+    assert.deepEqual([elsewhere.check, elsewhere.documentId, elsewhere.filename, elsewhere.cited.documentId], ['exact', b._id, 'b.txt', a._id]);
+    assert.equal(close.check, 'partial');
+    assert.equal(missing.check, 'missing');
+    assert.equal(res.body.result.quotesChecked, true);
+    const saved = (await request(app).get(`/api/cases/${c._id}`).set(auth)).body.case.analysis.contradictions;
+    assert.deepEqual(saved.contradictions[0].statements, res.body.result.contradictions[0].statements);
+  } finally {
+    nextContradictions = null;
+  }
+});
+
+test('quotes in an extraction are checked when the document is processed', async () => {
+  const { auth } = await signUp();
+  const c = await newCase(auth);
+  await uploadAndProcess(auth, c._id, [['a.txt', WITNESS_A]]);
+  const [doc] = (await request(app).get(`/api/cases/${c._id}/documents`).set(auth)).body.documents;
+  assert.deepEqual(doc.extraction.statements[0], { speaker: 'S', claim: 'c', quote: 'Statement of A.', page: 1, cited: { page: 2 }, check: 'exact' });
+});
+
+test('analyses saved before quote checking get checked once, on first load', async () => {
+  const { auth } = await signUp();
+  const c = await newCase(auth);
+  const [a] = await uploadAndProcess(auth, c._id, [['a.txt', WITNESS_A], ['b.txt', WITNESS_B]]);
+  const legacy = {
+    jurisdictionAssumed: 'India',
+    offences: [{ offence: 'Murder', basis: 'b', assessment: 'a', elements: [{ element: 'e', status: 'supported', analysis: 'a', evidence: [{ doc: 'D1', documentId: a._id, filename: 'a.txt', page: 3, quote: 'I saw the accused at the station' }] }] }],
+    defences: [],
+    evidentiaryGaps: [],
+    generatedAt: new Date(),
+  };
+  await Case.updateOne({ _id: c._id }, { $set: { 'analysis.legalMapping': legacy } });
+  const evidence = (await request(app).get(`/api/cases/${c._id}`).set(auth)).body.case.analysis.legalMapping.offences[0].elements[0].evidence[0];
+  assert.deepEqual([evidence.check, evidence.page, evidence.cited.page], ['exact', 1, 3]);
+  const stored = (await Case.findById(c._id).lean()).analysis.legalMapping;
+  assert.equal(stored.quotesChecked, true);
+  assert.ok(stored.offences[0].elements[0].id);
+});
+
+test('the sample case shows its two deliberate citation slips', async () => {
+  const { auth } = await signUp();
+  const { case: c } = (await request(app).post('/api/cases/sample').set(auth)).body;
+  const caseDoc = (await request(app).get(`/api/cases/${c._id}`).set(auth)).body.case;
+  const [light, knife] = caseDoc.analysis.brief.defencePoints[2].citations;
+  assert.deepEqual([light.check, light.page, light.cited.page], ['exact', 2, 1]);
+  assert.equal(knife.check, 'partial');
+  const docs = (await request(app).get(`/api/cases/${c._id}/documents`).set(auth)).body.documents;
+  assert.ok(docs.every((d) => d.extraction.statements.every((s) => s.check === 'exact')));
 });

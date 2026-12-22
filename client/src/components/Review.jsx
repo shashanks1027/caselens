@@ -3,12 +3,23 @@ import { FILTERS, STATUSES, matchesFilter, reviewKey, summarize } from '../lib/r
 
 // Reviews for the whole case: { list, byKey, save(kind, itemId, patch), remove(kind, itemId) }
 export const ReviewContext = createContext(null);
-// The analysis being shown: { kind, filter, enabled, touched: Set, touch(id) }
+// The analysis being shown: { kind, filter, enabled, touched: Set, touch(id), quoteIssues: Set }
 export const ReviewScope = createContext(null);
+
+/**
+ * Whether an item passes the current filter. Items reviewed since the filter was chosen stay
+ * visible until it changes, so marking one doesn't make it vanish from under the pointer.
+ */
+export function isShown(id, scope, reviews) {
+  if (!scope || scope.filter === 'all' || scope.touched.has(id)) return true;
+  if (scope.filter === 'quotes') return scope.quoteIssues.has(id);
+  return matchesFilter(reviews?.byKey.get(reviewKey(scope.kind, id))?.status, scope.filter);
+}
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const short = (s, n = 90) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const STATUS = Object.fromEntries(STATUSES.map((s) => [s.id, s]));
+const QUOTE_FILTER = { id: 'quotes', label: 'Quote problems' };
 
 function useItem(id) {
   const reviews = useContext(ReviewContext);
@@ -17,14 +28,9 @@ function useItem(id) {
   return { reviews, scope, review, status: review?.status ?? null };
 }
 
-/**
- * Whether an item passes the current filter. Items reviewed since the filter was chosen stay
- * visible until it changes, so marking one doesn't make it vanish from under the pointer.
- */
 export function useVisible(id) {
-  const { scope, status } = useItem(id);
-  if (!scope || scope.filter === 'all') return true;
-  return matchesFilter(status, scope.filter) || scope.touched.has(id);
+  const { reviews, scope } = useItem(id);
+  return isShown(id, scope, reviews);
 }
 
 // True while a status filter is on: parts of an analysis that can't be reviewed are hidden
@@ -165,10 +171,13 @@ export function ReviewControls({ id, label, compact = false }) {
 /** "8 of 14 reviewed", a progress bar, and filters by status */
 export function ReviewSummary({ kind, result, filter, onFilter, shown }) {
   const reviews = useContext(ReviewContext);
+  const scope = useContext(ReviewScope);
   if (!reviews) return null;
-  const counts = summarize(kind, result, reviews.byKey);
+  const counts = { ...summarize(kind, result, reviews.byKey), quotes: scope?.quoteIssues.size ?? 0 };
   if (!counts.total) return null;
-  const current = FILTERS.find((f) => f.id === filter);
+  // Items whose quotes didn't check out: only offered when there are some
+  const filters = counts.quotes || filter === 'quotes' ? [...FILTERS, QUOTE_FILTER] : FILTERS;
+  const current = filters.find((f) => f.id === filter);
   return (
     <div className="review-summary">
       <div className="review-progress">
@@ -183,13 +192,13 @@ export function ReviewSummary({ kind, result, filter, onFilter, shown }) {
         </span>
       </div>
       <div className="review-filters" role="group" aria-label="Show items">
-        {FILTERS.map((f) => {
+        {filters.map((f) => {
           const n = f.id === 'all' ? counts.total : counts[f.id];
           return (
             <button
               key={f.id}
               type="button"
-              className="filter-chip"
+              className={f.id === 'quotes' ? 'filter-chip filter-chip-warn' : 'filter-chip'}
               aria-pressed={filter === f.id}
               disabled={n === 0 && filter !== f.id}
               onClick={() => onFilter(f.id)}
@@ -201,7 +210,11 @@ export function ReviewSummary({ kind, result, filter, onFilter, shown }) {
       </div>
       {filter !== 'all' && shown === 0 && (
         <p className="notice review-empty" role="status">
-          {filter === 'open' ? 'Everything here has been reviewed.' : `Nothing is marked ${current.label.toLowerCase()}.`}{' '}
+          {filter === 'open'
+            ? 'Everything here has been reviewed.'
+            : filter === 'quotes'
+              ? 'No quote problems here.'
+              : `Nothing is marked ${current.label.toLowerCase()}.`}{' '}
           <button type="button" className="link-btn" onClick={() => onFilter('all')}>
             Show all
           </button>

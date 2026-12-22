@@ -323,7 +323,9 @@ export const SAMPLE_ANALYSES = {
     defencePoints: [
       { point: 'The argument Ramesh saw was about an hour before the estimated time of death.', citations: [c('D2', 1, 'at about 9:15 in the night I saw Deepak Arora'), c('D4', 2, 'between 22:00 and 23:00 on 12 January 2025')] },
       { point: 'The two witnesses describe different jackets and different directions of flight.', citations: [c('D2', 1, 'Vikram was wearing a red jacket'), c('D3', 1, 'a man in a dark blue jacket running away towards the park')] },
-      { point: 'Poor lighting at the scene, and no knife was seen.', citations: [c('D2', 2, 'The street light near the medical shop was not working that night'), c('D2', 2, 'I did not see any knife in his hand')] },
+      // Two deliberate slips of the kind Claude sometimes makes, so the sample shows how quote
+      // checking flags them: a wrong page (the quote is on p.2) and a reworded quote
+      { point: 'Poor lighting at the scene, and no knife was seen.', citations: [c('D2', 1, 'The street light near the medical shop was not working that night'), c('D2', 2, 'I did not see a knife in his hands')] },
     ],
     openQuestions: [
       'Where was Vikram Sethi between 22:00 and 23:00?',

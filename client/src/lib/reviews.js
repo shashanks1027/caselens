@@ -2,13 +2,13 @@
 // (server/src/services/reviews.js)
 
 const SECTIONS = {
-  contradictions: (r) => (r.contradictions ?? []).map((c) => ({ id: c.id, section: 'contradiction' })),
+  contradictions: (r) => (r.contradictions ?? []).map((c) => ({ id: c.id, section: 'contradiction', item: c })),
   legal: (r) => [
-    ...(r.offences ?? []).flatMap((o) => (o.elements ?? []).map((e) => ({ id: e.id, section: 'element' }))),
-    ...(r.defences ?? []).map((d) => ({ id: d.id, section: 'defence' })),
+    ...(r.offences ?? []).flatMap((o) => (o.elements ?? []).map((e) => ({ id: e.id, section: 'element', item: e }))),
+    ...(r.defences ?? []).map((d) => ({ id: d.id, section: 'defence', item: d })),
   ],
   brief: (r) => [
-    ...['keyFacts', 'prosecutionPoints', 'defencePoints', 'chronology'].flatMap((section) => (r[section] ?? []).map((p) => ({ id: p.id, section }))),
+    ...['keyFacts', 'prosecutionPoints', 'defencePoints', 'chronology'].flatMap((section) => (r[section] ?? []).map((p) => ({ id: p.id, section, item: p }))),
   ],
 };
 
